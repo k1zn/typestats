@@ -3,8 +3,10 @@
 #include "xlsxcellrange.h"
 #include "xlsxchart.h"
 #include "xlsxdocument.h"
+#include "xlsxrichstring.h"
 #include "xlsxworksheet.h"
 
+#include <QHash>
 #include <QLocale>
 #include <QSaveFile>
 
@@ -178,10 +180,13 @@ bool write(const QString &path, const Table &table, bool chart, const QLocale &l
     }
 
     QXlsx::Document doc;
+    QXlsx::Worksheet *sheet = doc.currentWorksheet();
+    // Key names recur throughout a recording. Share QXlsx's formatted text across these cells.
+    QHash<QString, QXlsx::RichString> names;
     QXlsx::Format bold;
     bold.setFontBold(true);
     for (int c = 0; c < table.header.size(); ++c)
-        if (!doc.currentWorksheet()->writeString(1, c + 1, table.header[c], bold))
+        if (!sheet->writeString(1, c + 1, QXlsx::RichString(table.header[c]), bold))
             return false;
     for (int r = 0; r < table.rows.size(); ++r) {
         if (cancelled(cancel))
@@ -191,11 +196,20 @@ bool write(const QString &path, const Table &table, bool chart, const QLocale &l
             const QVariant &value = row[c];
             if (!value.isValid())
                 continue;
-            const bool written = value.typeId() == QMetaType::QString
-                ? doc.currentWorksheet()->writeString(r + 2, c + 1, value.toString())
-                : doc.write(r + 2, c + 1, value);
-            if (!written)
+            if (value.typeId() == QMetaType::QString) {
+                const QString text = value.toString();
+                if (chart && c == 0) {
+                    auto it = names.constFind(text);
+                    if (it == names.cend())
+                        it = names.insert(text, QXlsx::RichString(text));
+                    if (!sheet->writeString(r + 2, c + 1, *it))
+                        return false;
+                } else if (!sheet->writeString(r + 2, c + 1, QXlsx::RichString(text))) {
+                    return false;
+                }
+            } else if (!sheet->writeNumeric(r + 2, c + 1, value.toDouble())) {
                 return false;
+            }
         }
     }
     if (!table.header.isEmpty())

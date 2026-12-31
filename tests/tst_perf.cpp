@@ -45,6 +45,8 @@
 #include <QWheelEvent>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QEventLoop>
+#include <QTimer>
 #include <QFile>
 #include <QCheckBox>
 #include <QComboBox>
@@ -485,7 +487,40 @@ private slots:
         }
     }
 
-    // One key at a time into a large recording: the latency of every event (the hook waits for it).
+    // Measure event-loop stalls separately from total time spent building a workbook.
+    void exportResponsiveness()
+    {
+        MainWindow w;
+        w.show();
+        for (int n : m_sizes) {
+            QVERIFY(w.openFile(tsf(n)));
+            QApplication::processEvents();
+            QElapsedTimer clock;
+            QEventLoop loop;
+            QTimer tick;
+            tick.setTimerType(Qt::PreciseTimer);
+            qint64 last = 0, longest = 0;
+            int ticks = 0;
+            auto sample = [&] {
+                const qint64 now = clock.elapsed();
+                longest = std::max(longest, now - last);
+                last = now;
+                ++ticks;
+            };
+            connect(&tick, &QTimer::timeout, &loop, sample);
+            QTimer::singleShot(60000, &loop, [&] { loop.exit(1); });
+            clock.start();
+            tick.start(10);
+            w.startExport(m_tmp.filePath(QStringLiteral("async.xlsx")), true, w.tableBuilder(true), [&] { loop.quit(); });
+            QCOMPARE(loop.exec(), 0);
+            tick.stop();
+            sample();
+            log(QStringLiteral("xlsx background\t%1\ttotal %2 ms, longest 10 ms timer interval %3 ms (%4 ticks)")
+                    .arg(n).arg(last).arg(longest).arg(ticks - 1));
+        }
+    }
+
+    // One key at a time into a large recording: the latency of every event in the GUI thread.
     void keystrokes()
     {
         QSettings().setValue(QStringLiteral("JournalOn"), true);
