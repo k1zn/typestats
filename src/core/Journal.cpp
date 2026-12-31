@@ -5,10 +5,35 @@
 #include <QDir>
 #include <QtEndian>
 
+#include <array>
+#include <cstring>
+#include <new>
+
 namespace {
 
 constexpr quint32 kDtMask = 0x554973;
 constexpr qsizetype kFixedSize = 13; // dt, flags, character, comment length
+
+// Appends whole records and returns the number of bytes consumed.
+qsizetype decodeRecords(QByteArrayView bytes, KeyRecords &recs)
+{
+    qsizetype pos = 0;
+    while (bytes.size() - pos >= kFixedSize) {
+        const auto *p = reinterpret_cast<const uchar *>(bytes.data() + pos);
+        const int n = p[12];
+        if (bytes.size() - pos < kFixedSize + n)
+            break;
+        KeyRecord r;
+        r.dtUs = qFromLittleEndian<quint32>(p) ^ kDtMask;
+        r.flags = qFromLittleEndian<quint32>(p + 4);
+        r.ch = char16_t(qFromLittleEndian<quint32>(p + 8));
+        if (n != 0)
+            r.comment = Cp1251::decode(QByteArray::fromRawData(bytes.data() + pos + kFixedSize, n));
+        recs.append(std::move(r));
+        pos += kFixedSize + n;
+    }
+    return pos;
+}
 
 } // namespace
 
@@ -39,21 +64,7 @@ QByteArray encode(const KeyRecord &r)
 KeyRecords decode(const QByteArray &bytes)
 {
     KeyRecords recs;
-    const uchar *p = reinterpret_cast<const uchar *>(bytes.constData());
-    const uchar *const end = p + bytes.size();
-    while (end - p >= kFixedSize) {
-        const int n = p[12];
-        if (end - p < kFixedSize + n)
-            break;
-        KeyRecord r;
-        r.dtUs = qFromLittleEndian<quint32>(p) ^ kDtMask;
-        r.flags = qFromLittleEndian<quint32>(p + 4);
-        r.ch = char16_t(qFromLittleEndian<quint32>(p + 8));
-        if (n != 0)
-            r.comment = Cp1251::decode(QByteArray(reinterpret_cast<const char *>(p) + kFixedSize, n));
-        recs.append(r);
-        p += kFixedSize + n;
-    }
+    decodeRecords(bytes, recs);
     return recs;
 }
 
@@ -62,8 +73,27 @@ bool read(const QString &path, KeyRecords &recs)
     QFile f(path);
     if (!f.open(QIODevice::ReadOnly))
         return false;
-    recs = decode(f.readAll());
-    return true;
+    try {
+        KeyRecords loaded;
+        std::array<char, 64 * 1024> bytes;
+        qsizetype tail = 0;
+        for (;;) {
+            const qint64 n = f.read(bytes.data() + tail, qsizetype(bytes.size()) - tail);
+            if (n < 0 || f.error() != QFileDevice::NoError)
+                return false;
+            if (n == 0)
+                break;
+            const qsizetype size = tail + qsizetype(n);
+            const qsizetype used = decodeRecords(QByteArrayView(bytes.data(), size), loaded);
+            tail = size - used;
+            if (tail > 0)
+                std::memmove(bytes.data(), bytes.data() + used, size_t(tail));
+        }
+        recs = std::move(loaded);
+        return true;
+    } catch (const std::bad_alloc &) {
+        return false;
+    }
 }
 
 } // namespace Journal

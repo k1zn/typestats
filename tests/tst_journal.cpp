@@ -84,6 +84,34 @@ private slots:
         QCOMPARE(back[1].dtUs, 4u);
     }
 
+    void readAcrossBlocks()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("large.tsj"));
+        const KeyRecord bare = record(1, 2, u'a');
+        const KeyRecord marked = record(3, 4, u'ф', QString(255, u'я'));
+        const QByteArray first = Journal::encode(bare);
+        const QByteArray second = Journal::encode(marked);
+        const int run = (64 * 1024) / int(first.size());
+        QByteArray bytes = first.repeated(run);
+        bytes += second; // header straddles the buffer boundary
+        bytes += first.repeated(run);
+        bytes += second.left(second.size() - 1); // cut in the comment
+        QFile f(path);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        QCOMPARE(f.write(bytes), qint64(bytes.size()));
+        f.close();
+
+        KeyRecords recs;
+        QVERIFY(Journal::read(path, recs));
+        QCOMPARE(recs.size(), 2 * run + 1);
+        QCOMPARE(recs[run].comment, marked.comment);
+        compare(recs, Journal::decode(bytes));
+        QVERIFY(!Journal::read(dir.filePath(QStringLiteral("missing.tsj")), recs));
+        QCOMPARE(recs.size(), 2 * run + 1);
+    }
+
     void writerAppendsByMonth()
     {
         QTemporaryDir dir;

@@ -17,6 +17,7 @@ QByteArray encode(const KeyRecord &r);
 // All complete records; an unfinished one at the end is dropped.
 KeyRecords decode(const QByteArray &bytes);
 
+// On failure, recs keeps its previous value.
 bool read(const QString &path, KeyRecords &recs);
 }
 
