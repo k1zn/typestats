@@ -63,6 +63,8 @@
 #include <QGridLayout>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QProgressDialog>
+#include <QThread>
 #include <QSaveFile>
 #include <QScopedValueRollback>
 #include <QStyle>
@@ -76,6 +78,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <memory>
 
 namespace {
 
@@ -315,7 +318,7 @@ MainWindow::MainWindow(QWidget *parent)
     m_extra = new ExtraStatsWindow(this);
     connect(m_extra, &ExtraStatsWindow::shown, this, &MainWindow::updateExtraStats);
     connect(m_extra, &ExtraStatsWindow::elementSelected, this, &MainWindow::scrollKlavogramToElement);
-    connect(m_extra, &ExtraStatsWindow::exportRequested, this, [this] { exportTable(extraTable(), false); });
+    connect(m_extra, &ExtraStatsWindow::exportRequested, this, [this] { exportTable(false); });
     m_input = new TextInputWindow(this);
     connect(new QShortcut(QKeySequence(Qt::Key_F4), this), &QShortcut::activated, this, &MainWindow::showTextInput);
     m_tray = new QSystemTrayIcon(QApplication::windowIcon(), this);
@@ -404,7 +407,7 @@ QWidget *MainWindow::createToolBar()
     m_blockButton->setEnabled(false);
     action(26, 102, 4, 23, [] { return tr("Открыть журнал"); }, &MainWindow::openJournal);
     connect(action(7, 126, 4, 23, [] { return tr("Экспортировать в Excel"); }, nullptr, true), &QToolButton::clicked, this,
-            [this] { exportTable(keyTable(), true); });
+            [this] { exportTable(true); });
     action(12, 150, 4, 23, [] { return tr("Дополнительная статистика"); }, &MainWindow::showExtraStats);
     action(19, 174, 4, 23, [] { return tr("Статистические гистограммы"); }, &MainWindow::showHistograms);
     // The original's attached AVI (Form5, Form6) is not ported: its buttons stay, disabled. The webcam has its own
@@ -1697,48 +1700,58 @@ bool MainWindow::eventFilter(QObject *o, QEvent *e)
     return QWidget::eventFilter(o, e);
 }
 
-TableExport::Table MainWindow::keyTable() const
+MainWindow::TableBuilder MainWindow::tableBuilder(bool chart) const
 {
-    // SpeedButton7Click: every press of the recording - key, pause before it, how long it was held.
-    // The numbers are the shown strings read back, so the table has exactly the shown values. Written and
-    // read in the C locale: the digits are the same in any locale, and the system one asks the OS for its
-    // separators on every number (580 -> 190 ms on 500k, Windows).
-    const QLocale loc = QLocale::c();
-    const QString ms = QStringLiteral(", ") + Texts::units().ms;
-    TableExport::Table table;
-    table.header = {tr("Клавиша"), tr("Пауза") + ms, tr("Длительность") + ms};
-    auto number = [&loc](const QString &text) {
-        bool ok = false;
-        const double v = loc.toDouble(text, &ok);
-        return ok ? QVariant(v) : QVariant();
-    };
-    const auto all = KeyList::rows(m_model.klav, loc, -std::numeric_limits<double>::infinity(),
-                                    std::numeric_limits<double>::infinity(), -1, 3, m_model.keyNames);
-    for (const KeyListRow &row : all)
-        table.rows.append({row.key, number(row.pause), number(row.duration)});
-    return table;
-}
-
-TableExport::Table MainWindow::extraTable() const
-{
-    const bool averages = m_extra->averages();
-    TableExport::Table table;
-    table.header = {tr("Текст"), tr("Скорость")};
-    if (averages)
-        table.header << tr("Кол-во");
-    for (const ExtraStats::Row &row : m_extra->rows()) {
-        QVariantList cells{row.text, double(qRound(double(row.speed) * 100.0)) / 100.0};
-        if (averages)
-            cells << row.value;
-        table.rows.append(cells);
+    // Only immutable Qt containers and translated labels cross the thread boundary.
+    if (chart) {
+        const QString ms = QStringLiteral(", ") + Texts::units().ms;
+        const QStringList headers{tr("Клавиша"), tr("Пауза") + ms, tr("Длительность") + ms};
+        return [headers, klav = m_model.klav, names = m_model.keyNames] {
+            TableExport::Table table;
+            table.header = headers;
+            // Match formatFixed(ms, 3) without allocating and parsing two strings per key.
+            auto number = [](std::optional<double> ms) -> QVariant {
+                if (!ms)
+                    return {};
+                const Ext scaled = extFloor(extFabs(Ext(*ms)) * Ext(1000) + Ext(0.5));
+                if (scaled > Ext(9007199254740992.0))
+                    return formatFixed(*ms, 3, QLocale::c()).toDouble();
+                return double(scaled) / (*ms < 0 ? -1000.0 : 1000.0);
+            };
+            const auto presses = KeyList::presses(klav, names);
+            table.rows.reserve(presses.size());
+            for (const auto &row : presses)
+                table.rows.append({row.key, number(row.pause), number(row.duration)});
+            return table;
+        };
     }
-    return table;
+    const bool averages = m_extra->averages();
+    QStringList headers{tr("Текст"), tr("Скорость")};
+    if (averages)
+        headers << tr("Кол-во");
+    return [headers, averages, rows = m_extra->rows()] {
+        TableExport::Table table;
+        table.header = headers;
+        table.rows.reserve(rows.size());
+        for (const ExtraStats::Row &row : rows) {
+            QVariantList cells{row.text, double(qRound(double(row.speed) * 100.0)) / 100.0};
+            if (averages)
+                cells << row.value;
+            table.rows.append(cells);
+        }
+        return table;
+    };
 }
 
-void MainWindow::exportTable(const TableExport::Table &table, bool chart)
+void MainWindow::exportTable(bool chart)
 {
-    if (table.rows.isEmpty())
+    if (m_exportProgress) {
+        m_exportProgress->raise();
         return;
+    }
+    if (chart ? m_model.klav.isEmpty() : m_extra->rows().isEmpty())
+        return;
+    auto build = tableBuilder(chart);
     QString filter;
     QString path = QFileDialog::getSaveFileName(this, {}, QFileInfo(m_path).path(),
                                                 QStringLiteral("Excel (*.xlsx);;CSV (*.csv)"), &filter);
@@ -1746,11 +1759,46 @@ void MainWindow::exportTable(const TableExport::Table &table, bool chart)
         return;
     if (QFileInfo(path).suffix().isEmpty())
         path += filter.contains(QLatin1String("csv")) ? QStringLiteral(".csv") : QStringLiteral(".xlsx");
-    if (!TableExport::write(path, table, chart, QLocale())) {
-        QMessageBox::warning(this, appTitle(), tr("Не удалось сохранить файл %1").arg(path));
-        return;
-    }
-    QDesktopServices::openUrl(QUrl::fromLocalFile(path)); // the original shows the table in Excel at once
+    startExport(path, chart, std::move(build), [path] { QDesktopServices::openUrl(QUrl::fromLocalFile(path)); });
+}
+
+void MainWindow::startExport(const QString &path, bool chart, TableBuilder build, std::function<void()> onSuccess)
+{
+    auto *progress = new QProgressDialog(tr("Экспорт таблицы…"), tr("Отмена"), 0, 0, this);
+    m_exportProgress = progress;
+    progress->setWindowTitle(appTitle());
+    progress->setAutoReset(false);
+    progress->setMinimumDuration(300);
+    progress->setValue(0);
+    struct Result {
+        std::atomic_bool cancelled{false};
+        std::atomic_bool saved{false};
+    };
+    auto result = std::make_shared<Result>();
+    connect(progress, &QProgressDialog::canceled, this, [result] { result->cancelled = true; });
+    connect(progress, &QDialog::rejected, this, [result] { result->cancelled = true; });
+    auto *thread = QThread::create([path, chart, build = std::move(build), locale = QLocale(), result] {
+        try {
+            const auto table = build();
+            result->saved = TableExport::write(path, table, chart, locale, &result->cancelled);
+        } catch (const std::bad_alloc &) {
+            result->saved = false;
+        }
+    });
+    thread->setParent(this); // QThread::create joins on destruction, including on application exit
+    connect(thread, &QThread::finished, this, [this, thread, progress, result, path, onSuccess = std::move(onSuccess)] {
+        thread->deleteLater();
+        progress->reset();
+        progress->deleteLater();
+        m_exportProgress = nullptr;
+        if (result->cancelled)
+            return;
+        if (result->saved)
+            onSuccess();
+        else
+            QMessageBox::warning(this, appTitle(), tr("Не удалось сохранить файл %1").arg(path));
+    });
+    thread->start();
 }
 
 void MainWindow::zonesChanged()

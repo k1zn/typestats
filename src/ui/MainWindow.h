@@ -32,6 +32,7 @@ class QComboBox;
 class QLabel;
 class QMenu;
 class QMessageBox;
+class QProgressDialog;
 class QScrollBar;
 class QSpinBox;
 class QSplitter;
@@ -107,9 +108,11 @@ private:
     void deletePreset();
     void restoreFromTray();
     // "Экспортировать в Excel": the key list of the whole recording / the list of the extra statistics.
-    TableExport::Table keyTable() const;
-    TableExport::Table extraTable() const;
-    void exportTable(const TableExport::Table &table, bool chart);
+    using TableBuilder = std::function<TableExport::Table()>;
+    TableBuilder tableBuilder(bool chart) const;
+    void exportTable(bool chart);
+    void startExport(const QString &path, bool chart, TableBuilder build, std::function<void()> onSuccess);
+    QPointer<QProgressDialog> m_exportProgress;
     void zonesChanged();
     void editFingerZones();
     void createFingerZones();

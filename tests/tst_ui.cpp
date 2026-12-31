@@ -66,6 +66,7 @@
 #include <QToolButton>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QProgressDialog>
 #include <QKeyEvent>
 
 // A time stamp token that only carries the imprint (not signed): enough for StampRecorder, which keeps what
@@ -2167,6 +2168,7 @@ private slots:
         // One authority a stamp (1.2.3): yellow, though all of it; with cosigns - green.
         QVERIFY(w.m_proofButton->styleSheet().contains(Look::colors().proofPartial.name()));
         QVERIFY(w.m_proofButton->toolTip().contains(QStringLiteral("одна служба")));
+        answerMessage(QMessageBox::Discard); // undo leaves the document marked as modified
         QVERIFY(w.openFile(golden("stamps/cosigned.tsf")));
         QTRY_VERIFY(w.m_proofButton->styleSheet().contains(Look::colors().proofOk.name()));
         QCOMPARE(w.m_proofButton->text(), QStringLiteral("✓ 100 %"));
@@ -2207,7 +2209,7 @@ private slots:
         w.resize(876, 579);
         w.show();
         QVERIFY(w.openFile(golden("обыка.tsf")));
-        const TableExport::Table keys = w.keyTable();
+        const TableExport::Table keys = w.tableBuilder(true)();
         QCOMPARE(keys.header.size(), 3);
         QCOMPARE(keys.header.at(1), QStringLiteral("Пауза, мс"));
         QVERIFY(keys.rows.size() > 250);
@@ -2257,11 +2259,50 @@ private slots:
 
         w.showExtraStats();
         w.m_extra->m_averages->setChecked(true);
-        const TableExport::Table extra = w.extraTable();
+        const TableExport::Table extra = w.tableBuilder(false)();
         QCOMPARE(extra.header.size(), 3);
         QCOMPARE(extra.rows.size(), w.m_extra->rows().size());
         QCOMPARE(extra.rows.first().at(0).toString(), w.m_extra->rows().first().text);
         QCOMPARE(extra.rows.first().at(2).toInt(), w.m_extra->rows().first().value);
+    }
+
+    void backgroundExport()
+    {
+        MainWindow w;
+        QVERIFY(w.openFile(golden("обыка.tsf")));
+        const auto build = w.tableBuilder(true);
+        const auto before = build();
+        const QLocale locale;
+        w.clear(); // the builder owns a snapshot
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        for (const QString &name : {QStringLiteral("out.csv"), QStringLiteral("out.xlsx")}) {
+            const QString path = tmp.filePath(name);
+            bool done = false;
+            w.startExport(path, true, build, [&done] { done = true; });
+            QTRY_VERIFY(done);
+            QVERIFY(!w.m_exportProgress);
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            const QByteArray saved = file.readAll();
+            file.close();
+            if (name.endsWith(QStringLiteral(".csv")))
+                QCOMPARE(saved, TableExport::toCsv(before, locale));
+            else {
+                QXlsx::Document doc(path);
+                QVERIFY(doc.load());
+                QCOMPARE(doc.read(3, 1).toString(), before.rows.at(1).at(0).toString());
+            }
+            const std::atomic_bool cancelled{true};
+            QVERIFY(!TableExport::write(path, {}, false, locale, &cancelled));
+            done = false;
+            w.startExport(path, true, build, [&done] { done = true; });
+            w.m_exportProgress->reject();
+            QTRY_VERIFY(!w.m_exportProgress);
+            QVERIFY(!done);
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            QCOMPARE(file.readAll(), saved);
+        }
     }
 
     void graphShownAtStart_data()

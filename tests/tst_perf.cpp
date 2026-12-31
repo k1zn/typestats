@@ -321,7 +321,17 @@ private slots:
             v.show();
             QVERIFY(QTest::qWaitForWindowExposed(&v));
             measure(QStringLiteral("text.setPlainText shown"), n, [&] { v.setPlainText(m.text); });
-            measure(QStringLiteral("text.setModel shown"), n, [&] { v.setModel(m); });
+            measure(QStringLiteral("text.setModel rebuild"), n, [&] {
+                v.setPlainText(QString());
+                v.setModel(m);
+            });
+            TextModel growing = m;
+            measure(QStringLiteral("text.setModel append"), n, [&] {
+                growing.text += QStringLiteral(" abc");
+                v.setModel(growing);
+            });
+            v.setModel(m);
+            measure(QStringLiteral("text.setModel unchanged"), n, [&] { v.setModel(m); });
             measure(QStringLiteral("text.setModel + processEvents"), n, [&] {
                 v.setModel(m);
                 QApplication::processEvents();
@@ -365,8 +375,19 @@ private slots:
         w.show();
         QVERIFY(QTest::qWaitForWindowExposed(&w));
         for (int n : m_sizes) {
-            measure(QStringLiteral("window.openFile tsf"), n, [&] { QVERIFY(w.openFile(tsf(n))); });
-            measure(QStringLiteral("window.openFile tsj"), n, [&] { QVERIFY(w.openFile(tsj(n))); });
+            // Opening the same file repeatedly would reuse the entire document after the first run.
+            measure(QStringLiteral("window.openFile tsf"), n, [&] {
+                w.m_text->clear();
+                QVERIFY(w.openFile(tsf(n)));
+            });
+            measure(QStringLiteral("window.openFile tsj"), n, [&] {
+                w.m_text->clear();
+                QVERIFY(w.openFile(tsj(n)));
+            });
+            measure(QStringLiteral("window.recalculate rebuild"), n, [&] {
+                w.m_text->clear();
+                w.recalculate();
+            });
             measure(QStringLiteral("window.recalculate"), n, [&] { w.recalculate(); });
             measure(QStringLiteral("  Recalc::run"), n, [&] { w.m_model = Recalc::run(w.m_doc.records, w.options()); });
             measure(QStringLiteral("  text.setModel"), n, [&] { w.m_text->setModel(w.m_model); });
@@ -458,7 +479,7 @@ private slots:
             w.m_hist->hide();
 
             TableExport::Table keys;
-            measure(QStringLiteral("export keyTable"), n, [&] { keys = w.keyTable(); });
+            measure(QStringLiteral("export keyTable"), n, [&] { keys = w.tableBuilder(true)(); });
             measure(QStringLiteral("export csv"), n, [&] { TableExport::write(m_tmp.filePath(QStringLiteral("k.csv")), keys, false, QLocale()); });
             measure(QStringLiteral("export xlsx + chart"), n, [&] { TableExport::write(m_tmp.filePath(QStringLiteral("k.xlsx")), keys, true, QLocale()); }, 3);
         }
@@ -960,7 +981,7 @@ private slots:
             const TextModel &m = w.m_model;
             measure(QStringLiteral("keylist.rows all (export)"), n, [&] { KeyList::rows(m.klav, QLocale()); });
             TableExport::Table keys;
-            measure(QStringLiteral("export keyTable"), n, [&] { keys = w.keyTable(); });
+            measure(QStringLiteral("export keyTable"), n, [&] { keys = w.tableBuilder(true)(); });
             measure(QStringLiteral("export csv (toCsv)"), n, [&] { TableExport::toCsv(keys, QLocale()); });
             const QVector<quint8> fingers = fingerSeries(m, FingerZones::standard());
             const auto rows = ExtraStats::rows(

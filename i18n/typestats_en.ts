@@ -1076,6 +1076,10 @@ The camera starts recording with the first key.</translation>
         <source>Выбранные устройства включаются заранее, чтобы сохранить начало набора.</source>
         <translation>Selected devices start in advance to capture the start of typing.</translation>
     </message>
+    <message>
+        <source>Экспорт таблицы…</source>
+        <translation>Exporting table…</translation>
+    </message>
 </context>
 <context>
     <name>QObject</name>

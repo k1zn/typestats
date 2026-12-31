@@ -5,6 +5,7 @@
 #include <QLocale>
 
 #include <limits>
+#include <optional>
 
 // ListView1 of the main window (Пауза / Длительность / Клавиша): the presses visible on the
 // klavogram. Port of FUN_00437d98 + FUN_00404c44, see re/text_reconstruction.md.
@@ -17,6 +18,15 @@ struct KeyListRow
 };
 
 namespace KeyList {
+// The same times as the on-screen list before decimal formatting, in milliseconds.
+struct Press
+{
+    std::optional<double> pause;
+    std::optional<double> duration;
+    QString key;
+};
+QVector<Press> presses(const QVector<KlavRecord> &klav, KeyPlatform keyNames);
+
 // FUN_00414500: klavogram scroll position (ms of drawing time) after the caret moved to text
 // position selStart: the element there is put at the left edge, 0.1 ms in.
 float scrollForPosition(const TextModel &m, int selStart);
