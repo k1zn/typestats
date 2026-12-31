@@ -192,6 +192,58 @@ private slots:
         QCOMPARE(c.packets[c.videoFramesAt(2550000).second].ptsUs, 4500000);
     }
 
+    void framesAtMixedOrder()
+    {
+        // Check the direct scan and the indexed search with the same video packets.
+        for (const int padding : {0, 256}) {
+            MediaClip c;
+            c.addStream(MediaStream::video(320, 240));
+            c.addStream(MediaStream::audio(48000, 1));
+            c.addStream(MediaStream::video(640, 480));
+            c.packets = QList<MediaPacket>(padding, {1, true, 3000000, "audio"});
+            c.packets.append({0, false, 100000, "delta"});
+            c.packets.append({0, true, 200000, "key"});
+            c.packets.append({1, true, 3000000, "audio"});
+            c.packets.append({99, true, 100000, "unknown stream"});
+            c.packets.append({0, false, 300000, "delta"});
+            c.packets.append({2, true, 300000, "new stream"});
+            c.packets.append({1, true, 0, "audio"});
+            c.packets.append({2, false, 250000, "earlier pts"});
+            c.packets.append({2, true, 2000000, "new key"});
+
+            QCOMPARE(c.videoFramesAt(100000), (std::pair{-1, -1})); // no key yet
+            QCOMPARE(c.videoFramesAt(300000), (std::pair{padding + 5, padding + 7}));
+            // Seeking backwards stops at the first video packet past the target, even with an earlier one later.
+            QCOMPARE(c.videoFramesAt(250000), (std::pair{padding + 1, padding + 1}));
+            // Staleness uses the actual frame's pts, rather than the prefix maximum.
+            QCOMPARE(c.videoFramesAt(1250000), (std::pair{padding + 5, padding + 7}));
+            QCOMPARE(c.videoFramesAt(1250001), (std::pair{-1, -1}));
+            QCOMPARE(c.videoFramesAt(2000000), (std::pair{padding + 8, padding + 8}));
+        }
+    }
+
+    void framesAtAfterPacketChanges()
+    {
+        MediaClip c = sample();
+        const int count = int(c.packets.size());
+        c.packets.reserve(count + 3);
+        const auto initial = c.videoFramesAt(10100000);
+        QCOMPARE(initial.second, count - 1);
+        c.packets.append({0, true, 10000000, "key"});
+        c.packets.append({1, true, 20000000, "audio"});
+        c.packets.append({0, false, 10100000, "delta"});
+        QCOMPARE(c.videoFramesAt(10100000), (std::pair{count, count + 2}));
+
+        c.packets.resize(count);
+        QCOMPARE(c.videoFramesAt(10100000), initial);
+        const MediaClip copy = c;
+        c.packets = QList<MediaPacket>(count, {1, true, 0, "audio"});
+        QCOMPARE(c.videoFramesAt(0), (std::pair{-1, -1}));
+        QCOMPARE(copy.videoFramesAt(10100000), initial);
+        c.streams[1].kind = MediaStream::Video;
+        QCOMPARE(c.videoFramesAt(0), (std::pair{count - 1, count - 1}));
+    }
+
     void lastUs()
     {
         // The largest pts, kept for the packets seen (asked with every packet while recording): the same as counting

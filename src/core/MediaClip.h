@@ -4,6 +4,7 @@
 
 #include <QByteArray>
 #include <QList>
+#include <bitset>
 #include <limits>
 
 // The webcam recording of a document (re/webcam.md): packets of AV1 video and Opus audio as the encoders gave them,
@@ -49,8 +50,7 @@ public:
     // the stamps' check of the packets' time does not see it: no more than this (a file's is cut to it).
     static constexpr qint32 kMaxShiftMs = 5000;
     qint32 shiftMs = 0;
-    // Only appended to; any other change - by assigning another list (lastUs() keeps what it has seen of this one:
-    // cleared and filled again in place, or a packet changed in place, it would not notice).
+    // Append in place, or assign a new list for other edits. The caches identify the list by its storage and size.
     QList<MediaPacket> packets;
 
     bool isEmpty() const { return packets.isEmpty(); }
@@ -74,7 +74,8 @@ public:
     void moveOrigin(qint64 deltaUs) { originUs += deltaUs; }
 
     // The video packets to decode to show the frame at the document's time t: from the key frame up to the last
-    // frame at or before t (indexes into `packets`), or {-1, -1} when there is none.
+    // frame at or before t (indexes into `packets`), or {-1, -1} when there is none. For long clips, caches the video
+    // index on first use and as packets are appended. Like lastUs(), call from one thread at a time.
     std::pair<int, int> videoFramesAt(qint64 docUs) const;
 
     // The bytes of a packet as stored and as hashed by the time stamps: header and data.
@@ -83,6 +84,18 @@ public:
     static bool parse(QByteArrayView bytes, MediaClip &clip);
 
 private:
+    void updateVideoIndex() const;
+
+    struct VideoFrame {
+        qint64 maxPtsUs; // the highest timestamp through this frame in packet order
+        int packet;
+        int key;
+    };
+    mutable QList<VideoFrame> m_videoFrames;
+    mutable std::bitset<256> m_videoStreams;
+    mutable const MediaPacket *m_videoData = nullptr;
+    mutable qsizetype m_videoCount = 0;
+
     // lastUs() for the packets it has seen (the camera's button asks with every packet): valid while `packets` holds
     // the same data and only grew. Another list (assigned, detached, reallocated) has other data: counted anew.
     mutable const MediaPacket *m_maxData = nullptr;

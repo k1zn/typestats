@@ -10,6 +10,7 @@ namespace {
 constexpr char kMagic[4] = {'T', 'S', 'M', 'V'};
 constexpr quint8 kVersion = 1;
 constexpr qint64 kStaleUs = 1000000; // a frame older than this is not shown for a later time (a pause in recording)
+constexpr int kLinearVideoPackets = 64;
 
 template <typename T>
 void put(QByteArray &out, T v)
@@ -129,23 +130,62 @@ MediaClip MediaClip::cut(qint64 fromUs, qint64 toUs, QList<int> *kept) const
 std::pair<int, int> MediaClip::videoFramesAt(qint64 docUs) const
 {
     const qint64 target = ptsOf(docUs) - qint64(shiftMs) * 1000;
-    int frame = -1;
-    for (int i = 0; i < packets.size(); ++i) {
-        const MediaPacket &p = packets[i];
-        if (p.stream >= streams.size() || streams[p.stream].kind != MediaStream::Video)
-            continue;
-        if (p.ptsUs > target)
-            break;
-        frame = i;
-    }
-    if (frame < 0 || target - packets[frame].ptsUs > kStaleUs || (startUs != kAll && target < startUs))
+    if (target < startUs)
         return {-1, -1};
-    for (int i = frame; i >= 0; --i) {
-        const MediaPacket &p = packets[i];
-        if (p.stream < streams.size() && streams[p.stream].kind == MediaStream::Video && p.key)
-            return {i, frame};
+
+    int frame = -1;
+    int key = -1;
+    if (packets.size() <= kLinearVideoPackets) {
+        for (int i = 0; i < packets.size(); ++i) {
+            const MediaPacket &p = packets[i];
+            if (p.stream >= streams.size() || streams[p.stream].kind != MediaStream::Video)
+                continue;
+            if (p.ptsUs > target)
+                break;
+            frame = i;
+            if (p.key)
+                key = i;
+        }
+    } else {
+        updateVideoIndex();
+        // A new recording session can go backwards in pts. Search prefix maxima so the first frame past target
+        // still stops the search, even if a later frame in packet order would fit.
+        const auto first = m_videoFrames.cbegin();
+        const auto next = std::upper_bound(first, m_videoFrames.cend(), target,
+                                           [](qint64 t, const VideoFrame &f) { return t < f.maxPtsUs; });
+        if (next != first) {
+            const VideoFrame &selected = *(next - 1);
+            frame = selected.packet;
+            key = selected.key;
+        }
     }
-    return {-1, -1};
+    if (key < 0 || target - packets[frame].ptsUs > kStaleUs)
+        return {-1, -1};
+    return {key, frame};
+}
+
+void MediaClip::updateVideoIndex() const
+{
+    std::bitset<256> videoStreams;
+    for (int i = 0; i < streams.size() && i < int(videoStreams.size()); ++i)
+        videoStreams[i] = streams[i].kind == MediaStream::Video;
+    if (packets.constData() != m_videoData || packets.size() < m_videoCount || videoStreams != m_videoStreams) {
+        m_videoFrames.clear();
+        m_videoStreams = videoStreams;
+        m_videoData = packets.constData();
+        m_videoCount = 0;
+    }
+    qint64 maxPtsUs = m_videoFrames.isEmpty() ? kAll : m_videoFrames.constLast().maxPtsUs;
+    int key = m_videoFrames.isEmpty() ? -1 : m_videoFrames.constLast().key;
+    for (; m_videoCount < packets.size(); ++m_videoCount) {
+        const MediaPacket &p = packets[m_videoCount];
+        if (!videoStreams[p.stream])
+            continue;
+        maxPtsUs = std::max(maxPtsUs, p.ptsUs);
+        if (p.key)
+            key = int(m_videoCount);
+        m_videoFrames.append({maxPtsUs, int(m_videoCount), key});
+    }
 }
 
 QByteArray MediaClip::packetBytes(const MediaPacket &p)
