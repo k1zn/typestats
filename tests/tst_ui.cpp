@@ -2266,6 +2266,28 @@ private slots:
         QCOMPARE(extra.rows.first().at(2).toInt(), w.m_extra->rows().first().value);
     }
 
+    void csvPrecision()
+    {
+        TableExport::Table t;
+        t.header = {QStringLiteral("time")};
+        for (int i = -5000; i <= 5000; ++i)
+            t.rows.append(QVariantList{double(i) / 1000});
+        for (double v : {0.0001234, -0.1234567, 12345678.912, 99999999.999, 100000000.0})
+            t.rows.append(QVariantList{v});
+        for (const QLocale &loc : {QLocale::c(), QLocale(QLocale::Russian)}) {
+            QString expected = QStringLiteral("time\r\n");
+            for (const auto &row : std::as_const(t.rows)) {
+                QString s = QString::number(row.first().toDouble(), 'f', 6);
+                while (s.endsWith(u'0'))
+                    s.chop(1);
+                if (s.endsWith(u'.'))
+                    s.chop(1);
+                expected += s.replace(u'.', loc.decimalPoint()) + QStringLiteral("\r\n");
+            }
+            QCOMPARE(TableExport::toCsv(t, loc).mid(3), expected.toUtf8());
+        }
+    }
+
     void backgroundExport()
     {
         MainWindow w;

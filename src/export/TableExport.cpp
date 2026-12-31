@@ -8,6 +8,8 @@
 #include <QLocale>
 #include <QSaveFile>
 
+#include <cmath>
+
 namespace TableExport {
 
 namespace {
@@ -24,9 +26,41 @@ QString csvCell(const QVariant &v, const QString &point, QChar separator)
     if (v.typeId() == QMetaType::Int)
         return QString::number(v.toInt());
     if (isNumber(v)) {
-        QString s = QString::number(v.toDouble(), 'f', 6);
-        while (s.contains(QLatin1Char('.')) && (s.endsWith(QLatin1Char('0')) || s.endsWith(QLatin1Char('.'))))
-            s.chop(1);
+        const double value = v.toDouble();
+        // Key timings and speeds are already rounded to at most three decimals.
+        // Only use the fast path when it represents this exact double.
+        if (point.size() == 1 && std::abs(value) < 1e8) {
+            const qint64 n = qRound64(value * 1000);
+            if (double(n) / 1000 == value) {
+                char16_t digits[16];
+                char16_t *const end = std::end(digits);
+                char16_t *p = end;
+                qint64 x = std::abs(n);
+                if (x % 1000) {
+                    if (x % 10)
+                        *--p = char16_t(u'0' + x % 10);
+                    if (x % 100)
+                        *--p = char16_t(u'0' + x / 10 % 10);
+                    *--p = char16_t(u'0' + x / 100 % 10);
+                    *--p = point[0].unicode();
+                }
+                x /= 1000;
+                do {
+                    *--p = char16_t(u'0' + x % 10);
+                    x /= 10;
+                } while (x);
+                if (n < 0)
+                    *--p = u'-';
+                return QString::fromUtf16(p, end - p);
+            }
+        }
+        QString s = QString::number(value, 'f', 6);
+        if (s.contains(QLatin1Char('.'))) {
+            while (s.endsWith(QLatin1Char('0')))
+                s.chop(1);
+            if (s.endsWith(QLatin1Char('.')))
+                s.chop(1);
+        }
         return s.replace(QLatin1Char('.'), point);
     }
     QString s = v.toString();
@@ -54,24 +88,29 @@ bool writeCsv(const Table &table, const QLocale &locale, const std::atomic_bool 
     const QString point = locale.decimalPoint(); // once: for the system locale it is a call to the OS
     const QChar separator = point == QLatin1String(",") ? QLatin1Char(';') : QLatin1Char(',');
     QString line;
+    constexpr int batch = 32 * 1024;
+    line.reserve(batch);
     auto writeRow = [&](const auto &row) {
         if (cancelled(cancel))
             return false;
-        line.resize(0);
         for (qsizetype i = 0; i < row.size(); ++i) {
             if (i > 0)
                 line += separator;
             line += csvCell(row[i], point, separator);
         }
         line += QLatin1String("\r\n");
-        return append(line.toUtf8());
+        if (line.size() < batch)
+            return true;
+        const bool ok = append(line.toUtf8());
+        line.resize(0);
+        return ok;
     };
     if (!writeRow(table.header))
         return false;
     for (const QVariantList &row : table.rows)
         if (!writeRow(row))
             return false;
-    return true;
+    return line.isEmpty() || append(line.toUtf8());
 }
 
 // QXlsx closes its device. This keeps the save file open for commit and records short writes.
