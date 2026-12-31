@@ -7,6 +7,7 @@
 #include <QContextMenuEvent>
 #include <QScrollBar>
 #include <QTextCursor>
+#include <QTextDocument>
 
 namespace {
 
@@ -81,27 +82,65 @@ void TextView::mouseMoveEvent(QMouseEvent *e)
 void TextView::setModel(const TextModel &m)
 {
     const QSignalBlocker blocker(this);
-    // The text goes in piece by piece with its formats: restyling runs of a ready text costs far more.
-    setPlainText(QString());
+    const bool append = canAppend(m);
+    if (!append)
+        setPlainText(QString());
     QTextDocument *doc = document();
-    doc->setUndoRedoEnabled(false);
-    QTextCursor c(doc);
-    const QTextCharFormat base = c.charFormat();
-    c.beginEditBlock();
-    qsizetype pos = 0;
-    for (const TextRun &r : m.runs) {
-        if (r.start > pos)
-            c.insertText(m.text.mid(pos, r.start - pos), base);
-        QTextCharFormat f = base;
-        f.merge(formatOf(r.style));
-        c.insertText(m.text.mid(r.start, r.length), f);
-        pos = r.start + r.length;
+    qsizetype pos = append ? m_renderedText.size() : 0;
+    if (pos < m.text.size() || !append) {
+        // Insert each piece with its format, so the document only lays out the affected text.
+        doc->setUndoRedoEnabled(false);
+        QTextCursor c(doc);
+        if (append)
+            c.movePosition(QTextCursor::End);
+        else
+            m_baseFormat = c.charFormat();
+        c.beginEditBlock();
+        for (qsizetype i = append ? m_renderedRuns.size() : 0; i < m.runs.size(); ++i) {
+            const TextRun &r = m.runs[i];
+            if (r.start > pos)
+                c.insertText(m.text.mid(pos, r.start - pos), m_baseFormat);
+            QTextCharFormat f = m_baseFormat;
+            f.merge(formatOf(r.style));
+            c.insertText(m.text.mid(r.start, r.length), f);
+            pos = r.start + r.length;
+        }
+        if (pos < m.text.size())
+            c.insertText(m.text.mid(pos), m_baseFormat);
+        c.endEditBlock();
     }
-    if (pos < m.text.size())
-        c.insertText(m.text.mid(pos), base);
-    c.endEditBlock();
     doc->setUndoRedoEnabled(true);
     moveCursor(QTextCursor::Start);
+    if (append) {
+        setExtraSelections({});
+        horizontalScrollBar()->setValue(horizontalScrollBar()->minimum());
+        verticalScrollBar()->setValue(verticalScrollBar()->minimum());
+    }
+    m_renderedDocument = doc;
+    m_renderedRevision = doc->revision();
+    m_renderedDark = Look::isDark();
+    m_renderedText = m.text;
+    m_renderedRuns = m.runs;
+}
+
+bool TextView::canAppend(const TextModel &model) const
+{
+    const QTextDocument *doc = document();
+    const qsizetype end = m_renderedText.size();
+    if (m_renderedDocument != doc || m_renderedRevision != doc->revision()
+        || m_renderedDark != Look::isDark() || end != doc->characterCount() - 1
+        || m_renderedRuns.size() > model.runs.size() || !model.text.startsWith(m_renderedText))
+        return false;
+
+    // Qt can combine CR and LF passed in one insertion into one paragraph break.
+    if (end > 0 && end < model.text.size() && model.text[end - 1] == u'\r' && model.text[end] == u'\n')
+        return false;
+
+    const auto sameRun = [](const TextRun &a, const TextRun &b) {
+        return a.start == b.start && a.length == b.length && a.style == b.style;
+    };
+    return std::equal(m_renderedRuns.cbegin(), m_renderedRuns.cend(), model.runs.cbegin(), sameRun)
+           && (m_renderedRuns.size() == model.runs.size() || model.runs[m_renderedRuns.size()].start >= end);
 }
 
 void TextView::setVisibleRange(int from, int to)

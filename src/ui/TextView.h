@@ -2,6 +2,7 @@
 
 #include "core/Recalc.h"
 
+#include <QPointer>
 #include <QTextEdit>
 
 // The text of the recording (Form1.Memo4): read-only, erased characters in red, fragment separators
@@ -36,4 +37,14 @@ protected:
     void keyPressEvent(QKeyEvent *e) override;
     void contextMenuEvent(QContextMenuEvent *e) override;
     void mouseMoveEvent(QMouseEvent *e) override;
+
+private:
+    bool canAppend(const TextModel &model) const;
+
+    QPointer<QTextDocument> m_renderedDocument;
+    int m_renderedRevision = 0;
+    bool m_renderedDark = false;
+    QString m_renderedText;
+    QVector<TextRun> m_renderedRuns;
+    QTextCharFormat m_baseFormat;
 };
