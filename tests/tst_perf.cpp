@@ -23,6 +23,7 @@
 #include "core/Cp1251.h"
 #include "export/TableExport.h"
 #include "platform/KeyboardHook.h"
+#include "ui/AppPaths.h"
 #include "ui/ExtraStatsWindow.h"
 #include "ui/FingerZonesDialog.h"
 #include "ui/SettingsDialog.h"
@@ -178,6 +179,9 @@ private slots:
             if (QFileInfo::exists(tsf(s.toInt())))
                 m_sizes << s.toInt();
         QVERIFY(!m_sizes.isEmpty());
+        QVERIFY(m_settings.isValid());
+        QVERIFY(m_tmp.isValid());
+        AppPaths::setDataDir(m_tmp.path());
         QSettings::setDefaultFormat(QSettings::IniFormat);
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, m_settings.path());
         log(QStringLiteral("# %1").arg(QDateTime::currentDateTime().toString(Qt::ISODate)));
@@ -467,6 +471,8 @@ private slots:
         for (int n : m_sizes) {
             MainWindow w; // not shown: the keys count as typed into another window
             QVERIFY(w.openFile(tsf(n)));
+            w.m_capture->setChecked(true); // opening a TSF switches recording off
+            QVERIFY(w.m_journalOn);
             QVector<double> t;
             const int events = 2000;
             qint64 now = 1'000'000'000;
@@ -485,6 +491,7 @@ private slots:
                 t << double(timer.nsecsElapsed()) / 1e3;
             }
             QCOMPARE(w.m_doc.records.size(), n + events);
+            QVERIFY(!w.m_journalFailed);
             std::sort(t.begin(), t.end());
             log(QStringLiteral("%1\t%2\tmedian %3 us\tp99 %4 us\tmax %5 us")
                     .arg(QStringLiteral("keyEvent (journal on)"), -40)
@@ -496,7 +503,6 @@ private slots:
             measure(QStringLiteral("recalculate after typing"), n, [&] { w.recalculate(); });
         }
         QSettings().remove(QStringLiteral("JournalOn"));
-        QFile::remove(JournalWriter(QCoreApplication::applicationDirPath()).path());
     }
 
 
@@ -741,6 +747,8 @@ private slots:
         for (int n : {m_sizes.first(), m_sizes.last()}) {
             MainWindow w;
             QVERIFY(w.openFile(tsf(n)));
+            w.m_capture->setChecked(true);
+            QVERIFY(w.m_journalOn);
             const int events = 72000;
             const int window = 12000;
             QVector<double> t;
@@ -767,12 +775,13 @@ private slots:
                     t.clear();
                 }
             }
+            QCOMPARE(w.m_doc.records.size(), n + events);
+            QVERIFY(!w.m_journalFailed);
             log(QStringLiteral("%1	%2	median/p99 us per %3 events: %4; worst %5 us")
                     .arg(QStringLiteral("keyEvent, an hour of typing"), -40).arg(n, 7).arg(window).arg(medians.join(QLatin1String("  "))).arg(worst, 0, 'f', 0));
             measure(QStringLiteral("recalculate after an hour of typing"), n, [&] { w.recalculate(); });
         }
         QSettings().remove(QStringLiteral("JournalOn"));
-        QFile::remove(JournalWriter(QCoreApplication::applicationDirPath()).path());
     }
 
     // A frame of scrolling with the mouse, as the user drags: the move event, everything it updates, the
