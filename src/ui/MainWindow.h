@@ -132,7 +132,7 @@ private:
     void showLegend();
     void updatePanelButtons();
     void showAxisMenu(const QPoint &globalPos);
-    void setDocument(const TsfDocument &doc, const QString &title, bool damaged);
+    void setDocument(TsfDocument doc, const QString &title, bool damaged);
 
     // The webcam (re/webcam.md): button 20 - its picture, button 21 - what is recorded.
     void showVideo();

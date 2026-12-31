@@ -2123,9 +2123,10 @@ void MainWindow::updateKeyList()
     setRows(m_keys, rows);
 }
 
-void MainWindow::setDocument(const TsfDocument &doc, const QString &title, bool damaged)
+void MainWindow::setDocument(TsfDocument doc, const QString &title, bool damaged)
 {
-    m_doc = doc;
+    // Keep ownership of the loaded buffers when reserving room for subsequent keys.
+    m_doc = std::move(doc);
     m_unsaved = false;
     m_undoStamps.clear();
     // The webcam's clip lives apart from the document (its bytes are written when saving).
@@ -2177,7 +2178,7 @@ bool MainWindow::openFile(const QString &path)
         m_undo.clear();
         m_clean = true;
         doc.platform = currentKeyPlatform(); // a journal is written here
-        setDocument(doc, name, false);
+        setDocument(std::move(doc), name, false);
         setTitle(name, true);
         return true;
     }
@@ -2205,7 +2206,8 @@ bool MainWindow::openFile(const QString &path)
     m_opening = true;
     m_capture->setChecked(false);
     m_opening = false;
-    setDocument(doc, name, doc.signed_ && !doc.signatureValid);
+    const bool damaged = doc.signed_ && !doc.signatureValid;
+    setDocument(std::move(doc), name, damaged);
     return true;
 }
 
@@ -2417,7 +2419,7 @@ void MainWindow::clear()
     m_input->clear();
     TsfDocument fresh;
     fresh.platform = currentKeyPlatform(); // recorded here
-    setDocument(fresh, {}, false);
+    setDocument(std::move(fresh), {}, false);
 }
 
 // --- the webcam (re/webcam.md) ---

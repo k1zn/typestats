@@ -52,6 +52,7 @@
 #include <QComboBox>
 #include <QRadioButton>
 #include <QSettings>
+#include <QSignalBlocker>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTextCursor>
@@ -378,16 +379,21 @@ private slots:
         QVERIFY(QTest::qWaitForWindowExposed(&w));
         for (int n : m_sizes) {
             // Opening the same file repeatedly would reuse the entire document after the first run.
-            measure(QStringLiteral("window.openFile tsf"), n, [&] {
+            // Suppress the extra selection and statistics updates when forcing a rebuild.
+            auto resetView = [&] {
+                const QSignalBlocker blocker(w.m_text);
                 w.m_text->clear();
+            };
+            measure(QStringLiteral("window.openFile tsf"), n, [&] {
+                resetView();
                 QVERIFY(w.openFile(tsf(n)));
             });
             measure(QStringLiteral("window.openFile tsj"), n, [&] {
-                w.m_text->clear();
+                resetView();
                 QVERIFY(w.openFile(tsj(n)));
             });
             measure(QStringLiteral("window.recalculate rebuild"), n, [&] {
-                w.m_text->clear();
+                resetView();
                 w.recalculate();
             });
             measure(QStringLiteral("window.recalculate"), n, [&] { w.recalculate(); });
