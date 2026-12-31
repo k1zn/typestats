@@ -8,7 +8,7 @@
 #include <QCheckBox>
 #include <QClipboard>
 #include <QComboBox>
-#include <QFile>
+#include <QSaveFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFrame>
@@ -400,15 +400,12 @@ void ExtraStatsWindow::save()
         return;
     if (QFileInfo(path).suffix().isEmpty())
         path += QStringLiteral(".txt");
-    QFile f(path);
-    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        QMessageBox::warning(this, windowTitle(), tr("Не удалось сохранить файл %1").arg(path));
-        return;
-    }
+    QSaveFile f(path);
     // UTF-8 with a signature (the original writes ANSI, which loses characters outside the code page).
-    f.write("\xEF\xBB\xBF");
-    f.write(ExtraStats::toText(m_rows, m_averages->isChecked(), QLocale(), {tr("Текст"), tr("Скорость"), tr("Кол-во")})
-                .toUtf8());
+    const QByteArray bytes = ExtraStats::toText(m_rows, m_averages->isChecked(), QLocale(),
+                                                {tr("Текст"), tr("Скорость"), tr("Кол-во")}).toUtf8();
+    if (!f.open(QIODevice::WriteOnly) || f.write("\xEF\xBB\xBF", 3) != 3 || f.write(bytes) != bytes.size() || !f.commit())
+        QMessageBox::warning(this, windowTitle(), tr("Не удалось сохранить файл %1").arg(path));
 }
 
 bool ExtraStatsWindow::eventFilter(QObject *o, QEvent *e)
