@@ -455,6 +455,40 @@ class TsfReader
 public:
     explicit TsfReader(int version) { m_doc.version = version; }
 
+    // The usual data line is exactly eight hex digits, a space and twelve hex digits.
+    // Leave comments, metadata and all other layouts to the general parser.
+    bool readFixedRecord(QByteArrayView bytes)
+    {
+        if (m_doc.version != 1 || bytes.size() != 21 || bytes[8] != ' ')
+            return false;
+        static constexpr auto digits = [] {
+            std::array<quint8, 256> values{};
+            values.fill(0xff);
+            for (int i = 0; i < 10; ++i)
+                values['0' + i] = quint8(i);
+            for (int i = 0; i < 6; ++i)
+                values['A' + i] = values['a' + i] = quint8(10 + i);
+            return values;
+        }();
+        auto parse = [](QByteArrayView hex, auto &value) {
+            for (char c : hex) {
+                const quint8 d = digits[quint8(c)];
+                if (d == 0xff)
+                    return false;
+                value = (value << 4) | d;
+            }
+            return true;
+        };
+        KeyRecord record;
+        quint64 packed = 0;
+        if (!parse(bytes.first(8), record.dtUs) || !parse(bytes.last(12), packed))
+            return false;
+        record.flags = quint32(packed);
+        record.ch = char16_t(packed >> 32);
+        m_doc.records.append(std::move(record));
+        return true;
+    }
+
     void readLine(const QString &line)
     {
         const QStringView l(line);
@@ -673,7 +707,7 @@ ReadError read(const QString &path, TsfDocument &doc)
             // The first version line determines how the records are read, and can follow all of them.
             int version = 0;
             if (!readFileLines(f, [&](QByteArrayView bytes) {
-                    if (bytes.size() < kVersionKey.size()
+                    if (bytes.size() < kVersionKey.size() || (bytes[0] != 't' && bytes[0] != 'T')
                         || bytes.first(kVersionKey.size()).compare(kVersionKey, Qt::CaseInsensitive) != 0)
                         return true;
                     decodeFileLine(bytes.sliced(kVersionKey.size()), line);
@@ -684,6 +718,8 @@ ReadError read(const QString &path, TsfDocument &doc)
 
             TsfReader reader(version);
             if (!readFileLines(f, [&](QByteArrayView bytes) {
+                    if (reader.readFixedRecord(bytes))
+                        return true;
                     decodeFileLine(bytes, line);
                     reader.readLine(line);
                     return true;

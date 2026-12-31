@@ -110,6 +110,24 @@ private slots:
         QCOMPARE(back.fingers, d.fingers);
     }
 
+    void fixedRecordsMatchParser()
+    {
+        QTemporaryDir dir;
+        QFile file(dir.filePath(QStringLiteral("records.tsf")));
+        const QStringList lines{QStringLiteral("ABCDef12 fFff00AbC123"), QStringLiteral("00000000 000000000000"),
+                                QStringLiteral("FFFFFFFF FFFFFFFFFFFF"), QStringLiteral("00000000 00000000000X"),
+                                QStringLiteral("00000001 00410041001e\t;comment"), QStringLiteral("TSFVersion=1")};
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        const QByteArray bytes = lines.join(u'\n').toLatin1();
+        QCOMPARE(file.write(bytes), bytes.size());
+        file.close();
+        TsfDocument fromFile;
+        QCOMPARE(Tsf::read(file.fileName(), fromFile), Tsf::ReadError::None);
+        const auto expected = Tsf::parse(lines);
+        QCOMPARE(fromFile.records.size(), 4);
+        QCOMPARE(Tsf::serialize(fromFile, false), Tsf::serialize(expected, false));
+    }
+
     void streamedFile()
     {
         TsfDocument d;
