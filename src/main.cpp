@@ -39,14 +39,17 @@ int main(int argc, char *argv[])
         args.remove(i, 2);
     }
 
+    const qsizetype noCapture = args.indexOf(QStringLiteral("--no-capture"));
+    if (noCapture <= 0 && !MainWindow::acknowledgeCapture())
+        return 0;
     MainWindow w;
     w.show();
     if (QSettings().value(QStringLiteral("AutoMinimize"), false).toBool())
         w.showMinimized();
     // `--no-capture`: no keyboard hook (screenshots and demonstrations: the typing of whoever sits at the
     // computer stays out of the window).
-    if (const qsizetype i = args.indexOf(QStringLiteral("--no-capture")); i > 0) {
-        args.remove(i);
+    if (noCapture > 0) {
+        args.remove(noCapture);
     } else {
         w.startCapture();
         QTimer::singleShot(0, &w, &MainWindow::offerFileAssociation); // after the window is shown

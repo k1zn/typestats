@@ -103,7 +103,8 @@ bool KeyboardHook::start()
         emit failed(tr("Клавиатура не найдена. Запись начнётся, как только вы её подключите."));
     else
         // One line: the udev rule (resources/linux/70-typingstatistics.rules) and its reload.
-        emit failed(tr("Программе нужно разрешение видеть нажатия клавиш.\n\n"
+        emit failed(tr("Программе нужно разрешение видеть нажатия клавиш. Правило также даст другим программам "
+                       "активного пользователя доступ к клавиатуре, даже когда Typing Statistics закрыта.\n\n"
                        "Скопируйте команду, вставьте её в терминал и введите свой пароль. Это нужно один раз — "
                        "запись начнётся сама."),
                     QStringLiteral("echo 'SUBSYSTEM==\"input\", KERNEL==\"event*\", ENV{ID_INPUT_KEYBOARD}==\"1\", "

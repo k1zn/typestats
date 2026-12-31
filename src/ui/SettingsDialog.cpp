@@ -1,10 +1,12 @@
 #include "SettingsDialog.h"
+#include "AppPaths.h"
 #include "Hotkeys.h"
 
 #include "Texts.h"
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDir>
 #include <QGroupBox>
 #include <QIntValidator>
 #include <QLabel>
@@ -82,6 +84,8 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent)
         m_tray->setToolTip(tr("Системный трей недоступен"));
     }
     m_journal = checkBox(this, tr("Вести журнал"), 8, 232, "JournalOn", false);
+    m_journal->setToolTip(tr("Ежемесячные файлы .tsj содержат нажатия и комментарии без шифрования. Папка журнала — %1")
+                              .arg(QDir::toNativeSeparators(AppPaths::dataDir())));
     m_autoComments = checkBox(this, tr("Автокомментарии"), 8, 248, "AutoComments", false);
     m_autoMinimize = checkBox(this, tr("Сворачивать при старте"), 8, 264, "AutoMinimize", false);
     // The port's own (re/stamps.md): only hashes go to the authorities.
@@ -117,6 +121,7 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent)
     ok->setDefault(true);
     auto *cancel = new QPushButton(tr("Отмена"), this);
     cancel->setGeometry(96, 304, 83, 25);
+    m_askReplace = checkBox(this, tr("Спрашивать о сохранении при открытии и очистке"), 192, 308, "AskSaveOnReplace", true);
     connect(ok, &QPushButton::clicked, this, &QDialog::accept);
     connect(cancel, &QPushButton::clicked, this, &QDialog::reject);
 }
@@ -130,6 +135,7 @@ void SettingsDialog::save() const
 {
     QSettings s;
     s.setValue(QStringLiteral("GlobalClear"), m_globalClear->isChecked());
+    s.setValue(QStringLiteral("AskSaveOnReplace"), m_askReplace->isChecked());
     s.setValue(QStringLiteral("GlobalOnOff"), m_globalOnOff->isChecked());
     s.setValue(QStringLiteral("TextFontSize"), m_textFont->value());
     s.setValue(QStringLiteral("KlavogrFontSize"), m_klavFont->value());

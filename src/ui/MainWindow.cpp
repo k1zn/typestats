@@ -64,6 +64,7 @@
 #include <QLineEdit>
 #include <QPushButton>
 #include <QSaveFile>
+#include <QScopedValueRollback>
 #include <QStyle>
 #include <QUrl>
 #include <QToolButton>
@@ -73,6 +74,7 @@
 #include <QVBoxLayout>
 #include <QWheelEvent>
 
+#include <algorithm>
 #include <cmath>
 
 namespace {
@@ -394,7 +396,7 @@ QWidget *MainWindow::createToolBar()
         return b;
     };
     // Upper row.
-    action(1, 6, 4, 23, [] { return tr("Очистить (%1)").arg(Hotkeys::clear()); }, &MainWindow::clear);
+    action(1, 6, 4, 23, [] { return tr("Очистить (%1)").arg(Hotkeys::clear()); }, &MainWindow::requestClear);
     action(6, 30, 4, 23, [] { return tr("Прочитать"); }, &MainWindow::open);
     m_saveButton = action(5, 54, 4, 23, [] { return tr("Сохранить"); }, &MainWindow::save);
     m_blockButton = action(27, 78, 4, 23, [] { return tr("Сохранить блок"); }, nullptr);
@@ -821,15 +823,19 @@ void MainWindow::closeEvent(QCloseEvent *e)
     QApplication::quit(); // the tool windows do not keep the program running
 }
 
-bool MainWindow::askToSave()
+bool MainWindow::askToSave(bool replacing)
 {
-    // Not in the original: it closed without asking.
+    if (m_asking)
+        return false;
+    QScopedValueRollback<bool> guard(m_asking, true);
     QSettings settings;
-    if (!m_unsaved || m_doc.records.isEmpty() || !settings.value(QStringLiteral("AskSaveOnExit"), true).toBool())
+    const QString key = replacing ? QStringLiteral("AskSaveOnReplace") : QStringLiteral("AskSaveOnExit");
+    if (!m_unsaved || m_doc.records.isEmpty() || !settings.value(key, true).toBool())
         return true;
     if (isHidden())
         restoreFromTray();
-    QMessageBox box(QMessageBox::Question, appTitle(), tr("Записи не сохранены. Сохранить их перед выходом?"),
+    QMessageBox box(QMessageBox::Question, appTitle(),
+                    replacing ? tr("Текущая запись будет заменена. Сохранить изменения?") : tr("Записи не сохранены. Сохранить их перед выходом?"),
                     QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, this);
     box.setDefaultButton(QMessageBox::Save);
     box.button(QMessageBox::Save)->setText(tr("Сохранить"));
@@ -840,9 +846,11 @@ bool MainWindow::askToSave()
     const int answer = box.exec();
     if (answer == QMessageBox::Cancel)
         return false;
+    if (answer != QMessageBox::Discard && (answer != QMessageBox::Save || !saveDocument(false) || m_unsaved))
+        return false;
     if (never->isChecked())
-        settings.setValue(QStringLiteral("AskSaveOnExit"), false);
-    return answer == QMessageBox::Discard || saveDocument(false);
+        settings.setValue(key, false);
+    return true;
 }
 
 void MainWindow::updateProof()
@@ -1185,6 +1193,23 @@ void MainWindow::deletePreset()
     applySettings();
 }
 
+bool MainWindow::acknowledgeCapture()
+{
+    QSettings settings;
+    if (settings.value(QStringLiteral("CaptureNoticeSeen"), false).toBool())
+        return true;
+    QMessageBox notice(QMessageBox::Information, appTitle(),
+                       tr("Программа записывает нажатия клавиш в других приложениях, в том числе при вводе паролей и личных сообщений."),
+                       QMessageBox::Ok | QMessageBox::Cancel);
+    notice.setInformativeText(tr("Перед вводом личных данных снимите флажок «Вкл». Если включён журнал, нажатия сохраняются на диске."));
+    notice.button(QMessageBox::Ok)->setText(tr("Продолжить"));
+    notice.button(QMessageBox::Cancel)->setText(tr("Выйти"));
+    if (notice.exec() != QMessageBox::Ok)
+        return false;
+    settings.setValue(QStringLiteral("CaptureNoticeSeen"), true);
+    return true;
+}
+
 void MainWindow::startCapture()
 {
     m_hook.start(); // the webcam records from the first key (keyEvent)
@@ -1512,7 +1537,7 @@ void MainWindow::keyEvent(const HookEvent &e)
     if (out.setCapture)
         m_capture->setChecked(*out.setCapture);
     if (out.clear)
-        QTimer::singleShot(0, this, &MainWindow::clear); // not inside the hook
+        QTimer::singleShot(0, this, &MainWindow::requestClear);
     if (out.toggleLive)
         m_live->setVisible(!m_live->isVisible());
     if (out.liveChanged)
@@ -2089,6 +2114,8 @@ bool MainWindow::openFile(const QString &path)
         QTimer::singleShot(200, this, [this, path] { openFile(path); });
         return false;
     }
+    if (!askToSave(true))
+        return false;
     const QString name = QFileInfo(path).fileName();
     if (Journal::isJournal(path)) {
         TsfDocument doc;
@@ -2158,8 +2185,10 @@ void MainWindow::save()
     saveDocument(false);
 }
 
-TsfDocument MainWindow::documentForSave(bool block, int *revealed, const StampRecorder::Cover *cover) const
+TsfDocument MainWindow::documentForSave(bool block, int *revealed, const StampRecorder::Cover *cover, bool *hasPreroll) const
 {
+    if (hasPreroll)
+        *hasPreroll = false;
     TsfDocument doc = m_doc;
     if (cover && !block) {
         doc.records.resize(cover->records);
@@ -2190,6 +2219,9 @@ TsfDocument MainWindow::documentForSave(bool block, int *revealed, const StampRe
                 clip = m_clip.cut(DocTime::of(records, from) + offset, DocTime::of(records, to - 1) + offset, &kept);
                 clip.moveOrigin(-qint64(records[from].dtUs));
             }
+            if (hasPreroll)
+                *hasPreroll = std::any_of(clip.packets.cbegin(), clip.packets.cend(),
+                                         [&](const MediaPacket &p) { return p.ptsUs < clip.startUs; });
             doc.webcam = clip.isEmpty() ? QByteArray() : clip.serialize();
         }
         // A part keeps the stamps of what it holds: the rest of the recording as hidden parts (re/stamps.md).
@@ -2274,7 +2306,12 @@ bool MainWindow::saveDocument(bool block)
     if (!block && m_stamps->enabled())
         cover = stampForSave();
     int revealed = 0;
-    TsfDocument doc = documentForSave(block, &revealed, cover ? &*cover : nullptr);
+    bool hasPreroll = false;
+    TsfDocument doc = documentForSave(block, &revealed, cover ? &*cover : nullptr, &hasPreroll);
+    if (hasPreroll && QMessageBox::question(this, appTitle(),
+            tr("Для воспроизведения начала блока файл сохранит часть видео или звука до выделения. При экспорте в WebM эта часть тоже попадёт в файл. Сохранить блок?"),
+            QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
+        return false;
     // Stamps of the old chain (v1) hash their records in a row: the block carries the records around it as they are.
     if (block && revealed > 0
         && QMessageBox::question(this, appTitle(),
@@ -2311,6 +2348,12 @@ bool MainWindow::saveDocument(bool block)
     m_unsaved = doc.records.size() < m_doc.records.size(); // typed while the stamp was on its way
     setTitle(QFileInfo(path).fileName());
     return true;
+}
+
+void MainWindow::requestClear()
+{
+    if (!m_saving && askToSave(true))
+        clear();
 }
 
 void MainWindow::clear()
@@ -2464,10 +2507,12 @@ void MainWindow::updateCameraButton()
     } else if (m_cameraStopped && (s.video || s.audio)) {
         hint = tr("Запись камеры остановлена: ▾ — продолжить");
     } else if (s.video || s.audio) {
-        hint = s.video ? tr("Камера начнёт запись с первой клавиши") : tr("Микрофон включится, когда начнётся набор");
+        hint = s.video ? tr("Камера начнёт запись с первой клавиши") : tr("Запись звука начнётся с первой клавиши");
     } else {
         hint = tr("Запись камеры выключена");
     }
+    if (m_webcam->isArmed() && !recording && (s.video || s.audio))
+        hint += u'\n' + tr("Выбранные устройства включаются заранее, чтобы сохранить начало набора.");
     if (!m_cameraError.isEmpty() && (s.video || s.audio))
         hint += u'\n' + m_cameraError;
     hint += u'\n' + (text.isEmpty() ? tr("Щелчок — что записывать") : tr("Щелчок — видео, ▾ — что записывать"));

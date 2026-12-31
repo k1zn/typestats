@@ -697,7 +697,9 @@ private slots:
         // "Сохранить блок" of "b": b's press and release (a's release before it is dropped: the block starts at a
         // press), the video of their time only.
         select(w, 1, 1);
-        const TsfDocument block = w.documentForSave(true);
+        bool preroll = false;
+        const TsfDocument block = w.documentForSave(true, nullptr, nullptr, &preroll);
+        QVERIFY(preroll);
         QCOMPARE(block.records.size(), 2);
         MediaClip cut;
         QVERIFY(MediaClip::parse(block.webcam, cut));
@@ -1608,6 +1610,28 @@ private slots:
         QVERIFY(TaskbarMarker::isSet(&w));
     }
 
+    static void answerMessage(QMessageBox::StandardButton button)
+    {
+        QTimer::singleShot(0, [button] {
+            auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+            QVERIFY(box && box->button(button));
+            box->button(button)->click();
+        });
+    }
+
+    void captureNotice()
+    {
+        QSettings settings;
+        settings.remove(QStringLiteral("CaptureNoticeSeen"));
+        answerMessage(QMessageBox::Cancel);
+        QVERIFY(!MainWindow::acknowledgeCapture());
+        QVERIFY(!settings.contains(QStringLiteral("CaptureNoticeSeen")));
+        answerMessage(QMessageBox::Ok);
+        QVERIFY(MainWindow::acknowledgeCapture());
+        QVERIFY(MainWindow::acknowledgeCapture()); // no second dialog
+        settings.remove(QStringLiteral("CaptureNoticeSeen"));
+    }
+
     void openingSwitchesCaptureOff()
     {
         MainWindow w;
@@ -1620,6 +1644,14 @@ private slots:
             QSKIP("the test window got the focus");
         w.keyEvent(e); // 'a' is held
         QVERIFY(w.m_capture->isChecked());
+        answerMessage(QMessageBox::Cancel);
+        w.requestClear();
+        QVERIFY(w.m_unsaved);
+        answerMessage(QMessageBox::Cancel);
+        QVERIFY(!w.openFile(golden("обыка.tsf")));
+        QCOMPARE(w.m_doc.records.size(), 1);
+        QVERIFY(w.m_capture->isChecked());
+        answerMessage(QMessageBox::Discard);
         // A .tsf: recording goes off, and the held key of the recording left behind adds nothing to the file.
         QVERIFY(w.openFile(golden("обыка.tsf")));
         QVERIFY(!w.m_capture->isChecked());
@@ -2094,6 +2126,13 @@ private slots:
         QVERIFY(!w.m_saving);
         QVERIFY(w.isEnabled());
         QVERIFY(w.m_extra->isEnabled());
+        QTimer answer;
+        connect(&answer, &QTimer::timeout, &w, [&] {
+            if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
+                if (auto *b = box->button(QMessageBox::Discard))
+                    b->click();
+        });
+        answer.start(10);
         QTRY_VERIFY(w.m_path.endsWith(QStringLiteral("обыка.tsf")));
     }
 

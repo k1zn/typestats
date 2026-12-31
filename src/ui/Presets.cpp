@@ -12,7 +12,8 @@ bool isGlobal(const QString &key)
     static const QStringList globals = {QStringLiteral("UserName"),   QStringLiteral("Profile"),
                                         QStringLiteral("Language"),   QStringLiteral("MainWinLeft"),
                                         QStringLiteral("MainWinTop"), QStringLiteral("WindowGeometry"),
-                                        QStringLiteral("RegistryImported")};
+                                        QStringLiteral("RegistryImported"), QStringLiteral("CaptureNoticeSeen"),
+                                        QStringLiteral("AskSaveOnReplace")};
     return globals.contains(key);
 }
 

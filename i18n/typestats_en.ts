@@ -2,13 +2,6 @@
 <!DOCTYPE TS>
 <TS version="2.1" language="en_US" sourcelanguage="ru_RU">
 <context>
-    <name>WebcamRecorder</name>
-    <message>
-        <source>Достигнут предел видеопотоков: сохраните запись и начните новую</source>
-        <translation>Video stream limit reached: save the recording and start a new one</translation>
-    </message>
-</context>
-<context>
     <name>AboutDialog</name>
     <message>
         <source>О программе</source>
@@ -472,12 +465,12 @@ Special thanks to Urikor (for the great site and the hosting), Avtandilina, Dron
 Open System Settings → Privacy &amp; Security → Input Monitoring and turn on Typing statistics. Recording will start by itself; if it does not, restart the program.</translation>
     </message>
     <message>
-        <source>Программе нужно разрешение видеть нажатия клавиш.
+        <source>Программе нужно разрешение видеть нажатия клавиш. Правило также даст другим программам активного пользователя доступ к клавиатуре, даже когда Typing Statistics закрыта.
 
 Скопируйте команду, вставьте её в терминал и введите свой пароль. Это нужно один раз — запись начнётся сама.</source>
-        <translation>The program needs a permission to see the keys you press.
+        <translation>The program needs permission to read keystrokes. This rule also grants other programs running as the active user access to the keyboard, even when Typing Statistics is closed.
 
-Copy the command, paste it into a terminal and enter your password. This is needed once: recording starts by itself.</translation>
+Copy the command, paste it into a terminal and enter your password. You only need to do this once. Recording starts automatically.</translation>
     </message>
 </context>
 <context>
@@ -998,10 +991,6 @@ Camera recording is turned on in its button's menu (▾).</translation>
         <translation>The recording has video (%1)</translation>
     </message>
     <message>
-        <source>Микрофон включится, когда начнётся набор</source>
-        <translation>The microphone starts when typing does</translation>
-    </message>
-    <message>
         <source>Запись камеры выключена</source>
         <translation>Camera recording is off</translation>
     </message>
@@ -1054,6 +1043,38 @@ The camera starts recording with the first key.</translation>
     <message>
         <source>Видео сдвинуто вручную: %1 мс</source>
         <translation>Video shifted by hand: %1 ms</translation>
+    </message>
+    <message>
+        <source>Текущая запись будет заменена. Сохранить изменения?</source>
+        <translation>The current recording will be replaced. Save changes?</translation>
+    </message>
+    <message>
+        <source>Программа записывает нажатия клавиш в других приложениях, в том числе при вводе паролей и личных сообщений.</source>
+        <translation>The program records keystrokes in other applications, including when you type passwords and private messages.</translation>
+    </message>
+    <message>
+        <source>Перед вводом личных данных снимите флажок «Вкл». Если включён журнал, нажатия сохраняются на диске.</source>
+        <translation>Uncheck “On” before entering personal data. When the journal is enabled, keystrokes are saved to disk.</translation>
+    </message>
+    <message>
+        <source>Продолжить</source>
+        <translation>Continue</translation>
+    </message>
+    <message>
+        <source>Выйти</source>
+        <translation>Exit</translation>
+    </message>
+    <message>
+        <source>Для воспроизведения начала блока файл сохранит часть видео или звука до выделения. При экспорте в WebM эта часть тоже попадёт в файл. Сохранить блок?</source>
+        <translation>To play the start of the selection, the file will include some preceding video or audio. A WebM export will also include it. Save the selection?</translation>
+    </message>
+    <message>
+        <source>Запись звука начнётся с первой клавиши</source>
+        <translation>Audio recording starts with the first key</translation>
+    </message>
+    <message>
+        <source>Выбранные устройства включаются заранее, чтобы сохранить начало набора.</source>
+        <translation>Selected devices start in advance to capture the start of typing.</translation>
     </message>
 </context>
 <context>
@@ -1176,6 +1197,14 @@ The camera starts recording with the first key.</translation>
     <message>
         <source>Метки ставят службы времени DigiCert, Sectigo, GlobalSign, Certum, SwissSign и Microsoft: они подтверждают, что записи были набраны в это время и не менялись позже. Наружу уходят только хэши, без вашего набранного текста.</source>
         <translation>The stamps come from the time stamping services of DigiCert, Sectigo, GlobalSign, Certum, SwissSign and Microsoft: they confirm that the records were typed at that time and not changed later. Only hashes leave the computer, without the text you typed.</translation>
+    </message>
+    <message>
+        <source>Ежемесячные файлы .tsj содержат нажатия и комментарии без шифрования. Папка журнала — %1</source>
+        <translation>Monthly .tsj files contain unencrypted keystrokes and comments. Journal folder — %1</translation>
+    </message>
+    <message>
+        <source>Спрашивать о сохранении при открытии и очистке</source>
+        <translation>Ask to save before opening a file or clearing the recording</translation>
     </message>
 </context>
 <context>
@@ -1430,6 +1459,13 @@ The camera starts recording with the first key.</translation>
     <message>
         <source>Перемотка (стрелки — на секунду)</source>
         <translation>Seek (arrow keys: a second)</translation>
+    </message>
+</context>
+<context>
+    <name>WebcamRecorder</name>
+    <message>
+        <source>Достигнут предел видеопотоков: сохраните запись и начните новую</source>
+        <translation>Video stream limit reached: save the recording and start a new one</translation>
     </message>
 </context>
 </TS>

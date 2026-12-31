@@ -54,6 +54,7 @@ public:
 
     // Opens a .tsf file or a .tsj journal.
     bool openFile(const QString &path);
+    static bool acknowledgeCapture();
     // Installs the keyboard hook: from now on what is typed elsewhere is recorded.
     void startCapture();
     // At the first start: offers to open .tsf files in the program by a double click (asked once). An association
@@ -184,12 +185,13 @@ private:
     // What is written (without the properties): the block of the selection or all, with the webcam's clip.
     // `revealed`: records outside the block that its stamps carry as they are (stamps v1, edges of groups).
     // `cover`: the part of the recording a stamp taken for the save holds (the rest came while it was on its way).
-    TsfDocument documentForSave(bool block, int *revealed = nullptr, const StampRecorder::Cover *cover = nullptr) const;
+    TsfDocument documentForSave(bool block, int *revealed = nullptr, const StampRecorder::Cover *cover = nullptr,
+                                bool *hasPreroll = nullptr) const;
     // Before saving a recording being stamped: a stamp of all of it (re/stamps.md); none - it could not be had.
     std::optional<StampRecorder::Cover> stampForSave();
     // The report of the stamps of the document, with its video.
     Stamps::Report stampReport() const;
-    bool askToSave(); // on exit: false - stay
+    bool askToSave(bool replacing = false);
     // The time stamps of the recording (re/stamps.md): the button of the toolbar and its details.
     void updateProof();
     void placeCornerButtons();
@@ -200,6 +202,7 @@ private:
     void open();
     void openJournal();
     void save();
+    void requestClear();
     void clear();
 
     TsfDocument m_doc;
@@ -208,6 +211,7 @@ private:
     bool m_unsaved = false; // the records changed since they were opened, saved or cleared
     bool m_opening = false; // a .tsf is being opened: switching recording off adds no releases
     bool m_saving = false;  // a save waits for its time stamp (stampForSave)
+    bool m_asking = false;
     KeyRecords m_undo;     // the records before the last deletion
     QList<Stamp> m_undoStamps; // and their time stamps
     Editing::ToUnicode m_toUnicode = &KeyboardHook::toUnicode; // the current layout (tests put their own)

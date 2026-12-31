@@ -22,7 +22,7 @@ public:
 private:
     friend class TstUi;
 
-    QCheckBox *m_globalClear, *m_globalOnOff;
+    QCheckBox *m_globalClear, *m_globalOnOff, *m_askReplace;
     QSpinBox *m_textFont, *m_klavFont, *m_digits;
     QLineEdit *m_loSpeed, *m_hiSpeed;
     QListWidget *m_mainStats;
