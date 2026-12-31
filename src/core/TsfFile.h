@@ -75,7 +75,7 @@ constexpr int kCurrentVersion = 1;
 enum class ReadError { None, CannotOpen, NewerVersion };
 
 // Parses a .tsf file. NewerVersion is reported but the data is still loaded,
-// as the original does after its warning.
+// as the original does after its warning. On an open or read failure, returns CannotOpen and keeps doc.
 ReadError read(const QString &path, TsfDocument &doc);
 bool write(const QString &path, const TsfDocument &doc, bool sign);
 

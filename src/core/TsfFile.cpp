@@ -9,30 +9,54 @@
 #include <QFile>
 #include <QMap>
 #include <QSaveFile>
+#include <QStringTokenizer>
 
+#include <algorithm>
 #include <array>
+#include <limits>
+#include <new>
 #include <optional>
 
 namespace {
 
-// Mimics TStringList::LoadFromFile line splitting (CR, LF or CRLF). The lines point into text.
-QList<QStringView> splitLines(QStringView text)
+constexpr qsizetype kFileBufferSize = 64 * 1024;
+constexpr qsizetype kWebcamLine = 65535; // characters of Z85 per line (a multiple of 5)
+
+// TStringList accepts CR, LF and CRLF. Empty lines have no effect on the parser.
+template <typename Visit>
+bool readFileLines(QFile &f, Visit visit)
 {
-    QList<QStringView> lines;
-    qsizetype start = 0;
-    const qsizetype n = text.size();
-    for (qsizetype i = 0; i < n; ++i) {
-        const QChar c = text[i];
-        if (c == u'\r' || c == u'\n') {
-            lines.append(text.mid(start, i - start));
-            if (c == u'\r' && i + 1 < n && text[i + 1] == u'\n')
-                ++i;
-            start = i + 1;
+    std::array<char, kFileBufferSize> block;
+    QByteArray partial;
+    for (;;) {
+        const qint64 size = f.read(block.data(), qsizetype(block.size()));
+        if (size < 0 || f.error() != QFileDevice::NoError)
+            return false;
+        if (size == 0)
+            break;
+        const char *start = block.data();
+        const char *const limit = start + size;
+        while (start < limit) {
+            const char *end = std::find_if(start, limit, [](char c) { return c == '\r' || c == '\n'; });
+            if (end == limit) {
+                partial.append(start, end - start);
+                break;
+            }
+            if (partial.isEmpty()) {
+                if (start != end && !visit(QByteArrayView(start, end - start)))
+                    return true;
+            } else {
+                partial.append(start, end - start);
+                if (!visit(QByteArrayView(partial)))
+                    return true;
+                partial.resize(0);
+            }
+            start = end + 1;
         }
     }
-    if (start < n)
-        lines.append(text.mid(start));
-    return lines;
+    if (!partial.isEmpty())
+        visit(QByteArrayView(partial));
+    return true;
 }
 
 // The header keys, read in one pass over the lines.
@@ -61,24 +85,28 @@ const std::array<QString, KeyCount> &keyNames()
     return names;
 }
 
-// TStrings::Values[name] of every key: the first "name=value" line, name compared case-insensitively.
-std::array<QString, KeyCount> values(const QList<QStringView> &lines)
+// TStrings::Values[name]: the first "name=value" line, name compared case-insensitively.
+struct Header
 {
-    const std::array<QString, KeyCount> &names = keyNames();
-    std::array<QString, KeyCount> v;
-    std::array<bool, KeyCount> found{};
-    for (QStringView l : lines) {
+    void readLine(QStringView l)
+    {
+        const std::array<QString, KeyCount> &names = keyNames();
         const qsizetype eq = l.indexOf(u'=');
         if (eq <= 0)
-            continue;
+            return;
         for (int k = 0; k < KeyCount; ++k)
             if (!found[k] && eq == names[k].size() && l.left(eq).compare(names[k], Qt::CaseInsensitive) == 0) {
                 found[k] = true;
-                v[k] = l.mid(eq + 1).toString();
+                values[k] = l.mid(eq + 1).toString();
+                return;
             }
     }
-    return v;
-}
+
+    std::array<QString, KeyCount> values;
+    std::array<bool, KeyCount> found{};
+};
+
+constexpr auto kVersionKey = QByteArrayView("tsfVersion=");
 
 // A hex digit as sscanf and QString::toUInt see it: QChar::isDigit() takes other scripts' digits too,
 // which toUInt does not convert (they count as 0). -1: not a digit.
@@ -185,8 +213,10 @@ std::optional<StampPart> parsePart(QStringView word)
         p.kind = StampPart::Records;
         p.count = rest.left(colon).toInt(&ok);
         if (ok && colon >= 0) {
-            p.data = Z85::decode(rest.mid(colon + 1), &ok);
-            ok = ok && p.data.size() == qsizetype(p.count) * 16;
+            const QStringView data = rest.sliced(colon + 1);
+            if (data.size() != qint64(p.count) * 20)
+                return std::nullopt;
+            p.data = Z85::decode(data, &ok);
         }
         break;
     }
@@ -206,8 +236,10 @@ std::optional<StampPart> parsePart(QStringView word)
         p.count = rest.left(c1).toInt(&okCount);
         p.durationUs = rest.sliced(c1 + 1, c2 - c1 - 1).toULongLong(&okDuration);
         const QStringView data = rest.sliced(c2 + 1);
+        if (!okCount || !okDuration || p.count < 0 || (!leaf && data.size() != qint64(p.count) * 40))
+            return std::nullopt;
         p.data = leaf ? QByteArray::fromHex(data.toLatin1()) : Z85::decode(data, &ok);
-        ok = ok && okCount && okDuration && p.data.size() == (leaf ? 32 : qsizetype(p.count) * 32);
+        ok = ok && (!leaf || p.data.size() == 32);
         break;
     }
     default:
@@ -343,86 +375,143 @@ void readWebcam(const QList<QStringView> &lines, TsfDocument &doc)
     if (head.isEmpty())
         return;
     doc.webcamDamaged = true;
-    const QList<QStringView> parts = head.split(u' ', Qt::SkipEmptyParts);
+    std::array<QStringView, 3> parts;
+    size_t fields = 0;
+    for (QStringView part : qTokenize(head, u' ', Qt::SkipEmptyParts)) {
+        if (fields == parts.size())
+            return;
+        parts[fields++] = part;
+    }
     bool okSize = false;
-    const qsizetype size = parts.size() == 3 && parts[0] == u"1" ? parts[1].toLongLong(&okSize) : -1;
-    if (!okSize || size < 0)
+    const qint64 size = fields == parts.size() && parts[0] == u"1" ? parts[1].toLongLong(&okSize) : -1;
+    if (!okSize || size < 0 || size > std::numeric_limits<qsizetype>::max() || parts[2].size() != 64)
         return;
-    QString text;
-    for (QStringView c : chunks)
-        text += c;
-    bool ok = false;
-    QByteArray bytes = Z85::decode(text, &ok);
-    if (!ok || bytes.size() < size)
+    QByteArray bytes;
+    auto decode = [&](QStringView text) {
+        bool ok = false;
+        const QByteArray decoded = Z85::decode(text, &ok);
+        if (ok)
+            bytes.append(decoded.constData(), std::min(qsizetype(size) - bytes.size(), decoded.size()));
+        return ok;
+    };
+    QString partial;
+    for (QStringView text : chunks) {
+        // Legacy readers concatenate the lines, so a group can straddle two chunks.
+        if (!partial.isEmpty()) {
+            const qsizetype n = std::min(text.size(), 5 - partial.size());
+            partial += text.first(n);
+            if (partial.size() < 5)
+                continue;
+            if (!decode(partial))
+                return;
+            partial.resize(0);
+            text = text.sliced(n);
+        }
+        const qsizetype full = text.size() / 5 * 5;
+        for (qsizetype i = 0; i < full;) {
+            const qsizetype n = std::min(full - i, kWebcamLine);
+            if (!decode(text.sliced(i, n)))
+                return;
+            i += n;
+        }
+        partial = text.sliced(full).toString();
+    }
+    if (!partial.isEmpty() || bytes.size() != size)
         return;
-    bytes.truncate(size);
     if (QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex() != parts[2].toLatin1())
         return;
     doc.webcam = bytes;
     doc.webcamDamaged = false;
 }
 
-TsfDocument parseLines(const QList<QStringView> &lines, Tsf::ReadError *err)
+bool readRecord(QStringView l, int version, KeyRecord &r)
 {
-    const std::array<QString, KeyCount> header = values(lines);
-    TsfDocument doc;
-    doc.version = header[TsfVersion].toInt();
-    if (err)
-        *err = doc.version > Tsf::kCurrentVersion ? Tsf::ReadError::NewerVersion : Tsf::ReadError::None;
+    if (version == 0) {
+        qint64 t, key;
+        if (!scanTwoInts(l, t, key))
+            return false;
+        const quint32 k = quint32(key);
+        r.dtUs = quint32(t);
+        r.ch = Cp1251::toUnicode(k & 0xFF);
+        r.flags = (k & 0xFFFFFF00u) | Keyboard::vkToScan((k >> 16) & 0xFF);
+    } else {
+        quint32 t;
+        QStringView word;
+        quint64 packed;
+        if (!scanHexAndWord(l, t, word) || !parseHex64(word, packed))
+            return false;
+        r.dtUs = t;
+        r.flags = quint32(packed);
+        r.ch = char16_t(packed >> 32);
+    }
+    const qsizetype semi = l.indexOf(u';');
+    if (semi >= 0)
+        r.comment = l.mid(semi + 1).toString();
+    return true;
+}
 
-    doc.records.reserve(lines.size());
-    for (QStringView l : lines) {
+class TsfReader
+{
+public:
+    explicit TsfReader(int version) { m_doc.version = version; }
+
+    void readLine(const QString &line)
+    {
+        const QStringView l(line);
+        m_header.readLine(l);
         KeyRecord r;
-        if (doc.version == 0) {
-            qint64 t, key;
-            if (!scanTwoInts(l, t, key))
-                continue;
-            quint32 k = quint32(key);
-            r.dtUs = quint32(t);
-            r.ch = Cp1251::toUnicode(k & 0xFF);
-            r.flags = (k & 0xFFFFFF00u) | Keyboard::vkToScan((k >> 16) & 0xFF);
-        } else {
-            quint32 t;
-            QStringView word;
-            quint64 packed;
-            if (!scanHexAndWord(l, t, word) || !parseHex64(word, packed))
-                continue;
-            r.dtUs = t;
-            r.flags = quint32(packed);
-            r.ch = char16_t(packed >> 32);
-        }
-        const qsizetype semi = l.indexOf(u';');
-        if (semi >= 0)
-            r.comment = l.mid(semi + 1).toString();
-        doc.records.append(r);
+        if (readRecord(l, m_doc.version, r))
+            m_doc.records.append(std::move(r));
+        if (l.startsWith(u"Stamp") || l.startsWith(u"Webcam"))
+            m_extensions.append(line);
     }
 
-    doc.author = header[Autor];
-    doc.comment = header[Comment];
-    doc.date = header[Date];
-    doc.fingerZonesName = header[FingerZonesName];
-    if (!doc.fingerZonesName.isEmpty())
-        for (int i = 0; i < 8; ++i)
-            doc.fingers.append(header[Finger0 + i]);
-    doc.platform = keyPlatformFromName(header[Platform]);
-    doc.attachedVideo = header[AttachedVideo];
-    if (!doc.attachedVideo.isEmpty())
-        doc.videoTimeShiftMs = header[VideoTimeShift].toInt();
+    int headerVersion() const { return m_header.values[TsfVersion].toInt(); }
 
-    readStamps(lines, doc);
-    readWebcam(lines, doc);
+    TsfDocument finish(Tsf::ReadError *err)
+    {
+        if (err)
+            *err = m_doc.version > Tsf::kCurrentVersion ? Tsf::ReadError::NewerVersion : Tsf::ReadError::None;
+        const auto &header = m_header.values;
+        m_doc.author = header[Autor];
+        m_doc.comment = header[Comment];
+        m_doc.date = header[Date];
+        m_doc.fingerZonesName = header[FingerZonesName];
+        if (!m_doc.fingerZonesName.isEmpty())
+            for (int i = 0; i < 8; ++i)
+                m_doc.fingers.append(header[Finger0 + i]);
+        m_doc.platform = keyPlatformFromName(header[Platform]);
+        m_doc.attachedVideo = header[AttachedVideo];
+        if (!m_doc.attachedVideo.isEmpty())
+            m_doc.videoTimeShiftMs = header[VideoTimeShift].toInt();
 
-    const QString &sig = header[Signature];
-    doc.signed_ = !sig.isEmpty();
-    doc.signatureValid = sig == TsfSignature::compute(doc);
-    return doc;
+        const QList<QStringView> extensions(m_extensions.cbegin(), m_extensions.cend());
+        readStamps(extensions, m_doc);
+        readWebcam(extensions, m_doc);
+
+        const QString &sig = header[Signature];
+        m_doc.signed_ = !sig.isEmpty();
+        m_doc.signatureValid = m_doc.signed_ && sig == TsfSignature::compute(m_doc);
+        return std::move(m_doc);
+    }
+
+private:
+    TsfDocument m_doc;
+    Header m_header;
+    QStringList m_extensions;
+};
+
+void decodeFileLine(QByteArrayView bytes, QString &line)
+{
+    line.resize(bytes.size());
+    QChar *out = line.data();
+    for (char c : bytes)
+        *out++ = QChar(Cp1251::toUnicode(quint8(c)));
 }
 
 } // namespace
 
 namespace Tsf {
-
-constexpr qsizetype kWebcamLine = 65535; // characters of Z85 per line (a multiple of 5)
 
 QString dataLine(const KeyRecord &r)
 {
@@ -448,41 +537,57 @@ QString dataLine(const KeyRecord &r)
 
 TsfDocument parse(const QStringList &lines, ReadError *err)
 {
-    return parseLines(QList<QStringView>(lines.begin(), lines.end()), err);
+    int version = 0;
+    for (QStringView line : lines)
+        if (line.startsWith(u"tsfVersion=", Qt::CaseInsensitive)) {
+            version = line.sliced(kVersionKey.size()).toInt();
+            break;
+        }
+    TsfReader reader(version);
+    for (const QString &line : lines)
+        reader.readLine(line);
+    return reader.finish(err);
 }
 
-QStringList serialize(const TsfDocument &doc, bool sign)
+namespace {
+
+template <typename Append>
+bool writeLines(const TsfDocument &doc, bool sign, Append append)
 {
-    QStringList lines;
-    lines.reserve(doc.records.size() + 16);
     for (const KeyRecord &r : doc.records)
-        lines.append(dataLine(r));
-    lines.append(QStringLiteral("tsfVersion=%1").arg(kCurrentVersion));
-    if (!doc.author.isEmpty())
-        lines.append(QStringLiteral("autor=") + doc.author);
+        if (!append(dataLine(r)))
+            return false;
+    if (!append(QStringLiteral("tsfVersion=%1").arg(kCurrentVersion)))
+        return false;
+    if (!doc.author.isEmpty() && !append(QStringLiteral("autor=") + doc.author))
+        return false;
     if (!doc.comment.isEmpty()) {
         QString c = doc.comment;
         c.remove(u'\r');
         c.remove(u'\n');
-        lines.append(QStringLiteral("comment=") + c);
+        if (!append(QStringLiteral("comment=") + c))
+            return false;
     }
-    if (!doc.date.isEmpty())
-        lines.append(QStringLiteral("date=") + doc.date);
-    if (sign)
-        lines.append(QStringLiteral("signature=") + TsfSignature::compute(doc));
+    if (!doc.date.isEmpty() && !append(QStringLiteral("date=") + doc.date))
+        return false;
+    if (sign && !append(QStringLiteral("signature=") + TsfSignature::compute(doc)))
+        return false;
     if (!doc.fingerZonesName.isEmpty()) {
-        lines.append(QStringLiteral("FingerZonesName=") + doc.fingerZonesName);
+        if (!append(QStringLiteral("FingerZonesName=") + doc.fingerZonesName))
+            return false;
         for (int i = 0; i < 8; ++i)
-            lines.append(QStringLiteral("Finger%1=%2").arg(i).arg(doc.fingers.value(i)));
+            if (!append(QStringLiteral("Finger%1=%2").arg(i).arg(doc.fingers.value(i))))
+                return false;
     }
     if (!doc.attachedVideo.isEmpty()) {
-        lines.append(QStringLiteral("AttachedVideo=") + doc.attachedVideo);
-        if (doc.videoTimeShiftMs != 0)
-            lines.append(QStringLiteral("VideoTimeShift=%1").arg(doc.videoTimeShiftMs));
+        if (!append(QStringLiteral("AttachedVideo=") + doc.attachedVideo))
+            return false;
+        if (doc.videoTimeShiftMs != 0 && !append(QStringLiteral("VideoTimeShift=%1").arg(doc.videoTimeShiftMs)))
+            return false;
     }
     // The port's own key (the original skips unknown lines of the header; not signed).
-    if (doc.platform != KeyPlatform::Windows)
-        lines.append(QStringLiteral("Platform=") + keyPlatformName(doc.platform));
+    if (doc.platform != KeyPlatform::Windows && !append(QStringLiteral("Platform=") + keyPlatformName(doc.platform)))
+        return false;
     // The time stamps (the port's own, re/stamps.md).
     for (int i = 0; i < doc.stamps.size(); ++i) {
         const Stamp &s = doc.stamps[i];
@@ -493,7 +598,8 @@ QStringList serialize(const TsfDocument &doc, bool sign)
             line += QStringLiteral(" %1").arg(s.mediaEnd);
         if (s.version >= 3)
             line += u' ' + (s.key.isEmpty() ? QStringLiteral("-") : Z85::encode(s.key));
-        lines.append(line);
+        if (!append(std::move(line)))
+            return false;
     }
     for (int i = 0, n = 0; i < doc.stamps.size(); ++i) {
         const Stamp &s = doc.stamps[i];
@@ -503,22 +609,45 @@ QStringList serialize(const TsfDocument &doc, bool sign)
                        + (s.previous.isEmpty() ? QStringLiteral("-") : QString::fromLatin1(s.previous.toHex()));
         for (const StampPart &p : s.parts)
             line += QLatin1Char(' ') + partText(p);
-        lines.append(line);
+        if (!append(std::move(line)))
+            return false;
     }
     for (int i = 0; i < doc.stamps.size(); ++i)
-        if (!doc.stamps[i].cosign.isEmpty())
-            lines.append(QStringLiteral("StampCosign%1=").arg(i + 1) + QString::fromLatin1(doc.stamps[i].cosign.toBase64()));
+        if (!doc.stamps[i].cosign.isEmpty()
+            && !append(QStringLiteral("StampCosign%1=").arg(i + 1) + QString::fromLatin1(doc.stamps[i].cosign.toBase64())))
+            return false;
     for (int i = 0; i < doc.stampCertificates.size(); ++i)
-        lines.append(QStringLiteral("StampCert%1=").arg(i + 1) + QString::fromLatin1(doc.stampCertificates[i].toBase64()));
+        if (!append(QStringLiteral("StampCert%1=").arg(i + 1) + QString::fromLatin1(doc.stampCertificates[i].toBase64())))
+            return false;
     // The webcam (the port's own, re/webcam.md). The key must not start with a hexadecimal digit: the original
     // reads every line with sscanf("%x %s") into a buffer on its stack.
     if (!doc.webcam.isEmpty()) {
-        lines.append(QStringLiteral("Webcam=1 %1 ").arg(doc.webcam.size())
-                     + QString::fromLatin1(QCryptographicHash::hash(doc.webcam, QCryptographicHash::Sha256).toHex()));
-        const QString text = Z85::encode(doc.webcam);
-        for (qsizetype i = 0, n = 1; i < text.size(); i += kWebcamLine, ++n)
-            lines.append(QStringLiteral("WebcamData%1=").arg(n) + text.mid(i, kWebcamLine));
+        if (!append(QStringLiteral("Webcam=1 %1 ").arg(doc.webcam.size())
+                    + QString::fromLatin1(QCryptographicHash::hash(doc.webcam, QCryptographicHash::Sha256).toHex())))
+            return false;
+        // All full lines end on a Z85 group boundary, so only the last one can add padding.
+        constexpr qsizetype bytesPerLine = kWebcamLine / 5 * 4;
+        QByteArrayView bytes(doc.webcam);
+        for (qsizetype n = 1; !bytes.isEmpty(); ++n) {
+            const qsizetype size = std::min(bytes.size(), bytesPerLine);
+            if (!append(QStringLiteral("WebcamData%1=").arg(n) + Z85::encode(bytes.first(size))))
+                return false;
+            bytes = bytes.sliced(size);
+        }
     }
+    return true;
+}
+
+} // namespace
+
+QStringList serialize(const TsfDocument &doc, bool sign)
+{
+    QStringList lines;
+    lines.reserve(doc.records.size() + 16);
+    writeLines(doc, sign, [&](QString line) {
+        lines.append(std::move(line));
+        return true;
+    });
     return lines;
 }
 
@@ -527,10 +656,45 @@ ReadError read(const QString &path, TsfDocument &doc)
     QFile f(path);
     if (!f.open(QIODevice::ReadOnly))
         return ReadError::CannotOpen;
-    ReadError err;
-    const QString text = Cp1251::decode(f.readAll());
-    doc = parseLines(splitLines(text), &err);
-    return err;
+    try {
+        ReadError err;
+        QString line;
+        if (f.isSequential()) {
+            // A stream cannot be rewound when its version follows the records.
+            QStringList lines;
+            if (!readFileLines(f, [&](QByteArrayView bytes) {
+                    decodeFileLine(bytes, line);
+                    lines.append(line);
+                    return true;
+                }))
+                return ReadError::CannotOpen;
+            doc = parse(lines, &err);
+        } else {
+            // The first version line determines how the records are read, and can follow all of them.
+            int version = 0;
+            if (!readFileLines(f, [&](QByteArrayView bytes) {
+                    if (bytes.size() < kVersionKey.size()
+                        || bytes.first(kVersionKey.size()).compare(kVersionKey, Qt::CaseInsensitive) != 0)
+                        return true;
+                    decodeFileLine(bytes.sliced(kVersionKey.size()), line);
+                    version = line.toInt();
+                    return false;
+                }) || !f.seek(0))
+                return ReadError::CannotOpen;
+
+            TsfReader reader(version);
+            if (!readFileLines(f, [&](QByteArrayView bytes) {
+                    decodeFileLine(bytes, line);
+                    reader.readLine(line);
+                    return true;
+                }) || reader.headerVersion() != version)
+                return ReadError::CannotOpen;
+            doc = reader.finish(&err);
+        }
+        return err;
+    } catch (const std::bad_alloc &) {
+        return ReadError::CannotOpen;
+    }
 }
 
 bool write(const QString &path, const TsfDocument &doc, bool sign)
@@ -542,9 +706,24 @@ bool write(const QString &path, const TsfDocument &doc, bool sign)
     f.setDirectWriteFallback(true);
     if (!f.open(QIODevice::WriteOnly))
         return false;
-    QString text = serialize(doc, sign).join(QStringLiteral("\r\n")) + QStringLiteral("\r\n");
-    const QByteArray bytes = Cp1251::encode(text);
-    return f.write(bytes) == bytes.size() && f.commit();
+    std::array<char, kFileBufferSize + 2> bytes;
+    qsizetype used = 0;
+    auto flush = [&] {
+        const bool ok = f.write(bytes.data(), used) == used;
+        used = 0;
+        return ok;
+    };
+    auto append = [&](QStringView line) {
+        for (QChar c : line) {
+            if (used == kFileBufferSize && !flush())
+                return false;
+            bytes[size_t(used++)] = Cp1251::fromUnicode(c.unicode());
+        }
+        bytes[size_t(used++)] = '\r';
+        bytes[size_t(used++)] = '\n';
+        return used < kFileBufferSize || flush();
+    };
+    return writeLines(doc, sign, append) && flush() && f.commit();
 }
 
 } // namespace Tsf

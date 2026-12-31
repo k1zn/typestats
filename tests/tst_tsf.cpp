@@ -1,4 +1,6 @@
+#include "core/Cp1251.h"
 #include "core/TsfFile.h"
+#include "core/Z85.h"
 
 #include <QDir>
 #include <QFile>
@@ -106,6 +108,81 @@ private slots:
         QCOMPARE(back.date, d.date);
         QCOMPARE(back.fingerZonesName, d.fingerZonesName);
         QCOMPARE(back.fingers, d.fingers);
+    }
+
+    void streamedFile()
+    {
+        TsfDocument d;
+        KeyRecord r;
+        r.dtUs = 0x1A2B3;
+        r.ch = u'ф';
+        r.comment = QString(140000, QLatin1Char('x')) + QStringLiteral("конец\r\nметки");
+        d.records = {r};
+        d.author = QStringLiteral("Автор");
+        d.webcam = QByteArray(150001, 'x'); // several full lines and a padded last group
+        d.webcam[60000] = '\0';
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("streamed.tsf"));
+        QVERIFY(Tsf::write(path, d, true));
+        QFile f(path);
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        const auto lines = Tsf::serialize(d, true);
+        QCOMPARE(f.readAll(), Cp1251::encode(lines.join(QStringLiteral("\r\n")) + QStringLiteral("\r\n")));
+        f.close();
+
+        QString encoded;
+        QString webcamHeader;
+        for (const QString &line : lines)
+            if (line.startsWith(u"WebcamData"))
+                encoded += line.mid(line.indexOf(u'=') + 1);
+            else if (line.startsWith(u"Webcam="))
+                webcamHeader = line;
+        QCOMPARE(encoded, Z85::encode(d.webcam));
+
+        TsfDocument back;
+        QCOMPARE(Tsf::read(path, back), Tsf::ReadError::None);
+        QCOMPARE(back.records.size(), 1);
+        const QString expectedComment = QString(140000, QLatin1Char('x')) + QStringLiteral("конец  метки");
+        QCOMPARE(back.records[0].comment, expectedComment);
+        QCOMPARE(back.author, d.author);
+        QCOMPARE(back.webcam, d.webcam);
+        QVERIFY(back.signed_ && back.signatureValid && !back.webcamDamaged);
+
+        // The format joins chunks by index before decoding. A line ending inside a group still works.
+        const QStringList split = {webcamHeader, QStringLiteral("WebcamData3=") + encoded.mid(4),
+                                   QStringLiteral("WebcamData1=") + encoded.left(1),
+                                   QStringLiteral("WebcamData2=") + encoded.mid(1, 3)};
+        QCOMPARE(Tsf::parse(split).webcam, d.webcam);
+        const TsfDocument damaged = Tsf::parse({QStringLiteral("Webcam=1 9223372036854775807 ") + webcamHeader.right(64),
+                                                QStringLiteral("WebcamData1=00000")});
+        QVERIFY(damaged.webcam.isEmpty());
+        QVERIFY(damaged.webcamDamaged);
+    }
+
+    void readMixedLineEndings()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("mixed.tsf"));
+        QByteArray data(65535, '!');
+        data += "\r\n0000001A 04440441001E\rTSFVERSION=1\nautor=first\r\nautor=second\rtsfVersion=0";
+        QFile f(path);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        QCOMPARE(f.write(data), qint64(data.size()));
+        f.close();
+
+        TsfDocument d;
+        QCOMPARE(Tsf::read(path, d), Tsf::ReadError::None);
+        QCOMPARE(d.version, 1);
+        QCOMPARE(d.records.size(), 1);
+        QCOMPARE(d.records[0].dtUs, 0x1Au);
+        QCOMPARE(d.records[0].ch, u'ф');
+        QCOMPARE(d.author, QStringLiteral("first"));
+        QCOMPARE(Tsf::read(dir.filePath(QStringLiteral("missing.tsf")), d), Tsf::ReadError::CannotOpen);
+        QCOMPARE(d.records.size(), 1);
+        QCOMPARE(d.author, QStringLiteral("first"));
     }
 
     void platform()
