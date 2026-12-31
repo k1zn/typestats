@@ -92,7 +92,7 @@ void TextView::setModel(const TextModel &m)
         doc->setUndoRedoEnabled(false);
         QTextCursor c(doc);
         if (append)
-            c.movePosition(QTextCursor::End);
+            c.setPosition(doc->characterCount() - 1);
         else
             m_baseFormat = c.charFormat();
         c.beginEditBlock();
