@@ -169,6 +169,40 @@ private slots:
         QCOMPARE(e, 5);
     }
 
+    void paragraphStylesAndAnchors()
+    {
+        Typist t;
+        t.type(u'a', 100000, KeyRecord::Marked);
+        t.type(u'\r', 100000);
+        t.type(u'\r', 100000);
+        t.type(u'b', 100000, KeyRecord::Injected);
+        t.recs[t.recs.size() - 2].comment = QStringLiteral("(i)");
+        t.type(u'c', 2000000);
+        t.recs[t.recs.size() - 2].comment = QStringLiteral("note");
+
+        RecalcOptions opt;
+        opt.byPauses = true;
+        opt.splitMs = 500;
+        const TextModel m = Recalc::run(t.recs, opt);
+        QCOMPARE(m.text, QStringLiteral("a\n\n(i)b\n————————\nnote\nc"));
+        QCOMPARE(m.fragmentStarts, (QVector<int>{0, 4}));
+        const QVector<TextRun> runs = {{0, 1, TextStyle::Marked}, {3, 3, TextStyle::Comment},
+                                       {6, 1, TextStyle::Injected}, {8, 8, TextStyle::Separator},
+                                       {17, 4, TextStyle::Comment}};
+        QCOMPARE(m.runs.size(), runs.size());
+        for (qsizetype i = 0; i < runs.size(); ++i) {
+            QCOMPARE(m.runs[i].start, runs[i].start);
+            QCOMPARE(m.runs[i].length, runs[i].length);
+            QCOMPARE(m.runs[i].style, runs[i].style);
+        }
+        QCOMPARE(m.size(), 5);
+        for (int i = 0; const int pos : {0, 1, 2, 6, 22}) {
+            QCOMPARE(m.positionOfElement(i), pos);
+            QCOMPARE(m.elementAt(pos), i);
+            ++i;
+        }
+    }
+
     void keyNamesOfThePlatform()
     {
         // The text names the keys as the system the recording was made on does.

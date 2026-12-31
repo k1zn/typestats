@@ -57,26 +57,38 @@ private:
     qint64 m_baseDraw = 0;
 };
 
-struct Segment
+// Collect a paragraph directly in the model. Its leading break is added at the
+// first segment, or at flush time if the paragraph is empty.
+class Paragraph
 {
-    QString text;
-    quint8 style;
-};
+public:
+    explicit Paragraph(TextModel &model) : m_model(model) {}
 
-// FUN_0040c5d0: appends the collected segments as a new paragraph and returns the
-// position the next paragraph will start at.
-int flushParagraph(TextModel &m, QVector<Segment> &segs)
-{
-    if (!m.text.isEmpty())
-        m.text += QLatin1Char('\n');
-    for (const Segment &s : segs) {
-        if (s.style && !s.text.isEmpty())
-            m.runs.append({int(m.text.size()), int(s.text.size()), s.style});
-        m.text += s.text;
+    bool isEmpty() const { return !m_started; }
+
+    void append(const QString &text, quint8 style)
+    {
+        if (!m_started && !m_model.text.isEmpty())
+            m_model.text += QLatin1Char('\n');
+        m_started = true;
+        if (style && !text.isEmpty())
+            m_model.runs.append({int(m_model.text.size()), int(text.size()), style});
+        m_model.text += text;
     }
-    segs.clear();
-    return m.text.isEmpty() ? 0 : int(m.text.size()) + 1;
-}
+
+    // FUN_0040c5d0: end this paragraph and return where the next one will start.
+    int flush()
+    {
+        if (!m_started && !m_model.text.isEmpty())
+            m_model.text += QLatin1Char('\n');
+        m_started = false;
+        return m_model.text.isEmpty() ? 0 : int(m_model.text.size()) + 1;
+    }
+
+private:
+    TextModel &m_model;
+    bool m_started = false;
+};
 
 bool isParenthesized(const QString &c)
 {
@@ -165,14 +177,14 @@ QVector<bool> erasedRecords(const KeyRecords &recs)
             }
             continue;
         }
+        if (bs == 0 && cbs == 0)
+            continue;
         const std::optional<char16_t> single = keyDisplayChar(r.flags, r.ch);
         if (!single)
             continue;
         if (cbs == 0) {
-            if (bs != 0) {
-                erased[i] = true;
-                --bs;
-            }
+            erased[i] = true;
+            --bs;
             continue;
         }
         const char c = Cp1251::fromUnicode(*single);
@@ -229,7 +241,7 @@ TextModel run(const KeyRecords &document, const RecalcOptions &opt)
     m.pauses.reserve(presses);
     m.anchors.reserve(presses);
     Klavogram klav(m.klav);
-    QVector<Segment> segs;
+    Paragraph paragraph(m);
     const double split = opt.splitMs * 1000.0;
 
     int pos = 0;
@@ -301,13 +313,13 @@ TextModel run(const KeyRecords &document, const RecalcOptions &opt)
                 pendingSplit = false;
                 if (pos != 0) {
                     if (!opt.byPauses) {
-                        segs.append({QString(QChar(0x2021)), TextStyle::Separator});
+                        paragraph.append(QString(QChar(0x2021)), TextStyle::Separator);
                         pos += 1;
                     } else {
-                        if (!segs.isEmpty())
-                            flushParagraph(m, segs);
-                        segs.append({QString(8, QChar(0x2014)), TextStyle::Separator});
-                        pos = flushParagraph(m, segs);
+                        if (!paragraph.isEmpty())
+                            paragraph.flush();
+                        paragraph.append(QString(8, QChar(0x2014)), TextStyle::Separator);
+                        pos = paragraph.flush();
                     }
                     fixPositions(splitMapIdx);
                     pushMap(ri);
@@ -316,21 +328,21 @@ TextModel run(const KeyRecords &document, const RecalcOptions &opt)
             if (haveComment) {
                 haveComment = false;
                 const bool inl = isParenthesized(comment);
-                if (!inl && !segs.isEmpty())
-                    flushParagraph(m, segs);
-                segs.append({comment, TextStyle::Comment});
+                if (!inl && !paragraph.isEmpty())
+                    paragraph.flush();
+                paragraph.append(comment, TextStyle::Comment);
                 if (inl)
                     pos += comment.size();
                 else
-                    pos = flushParagraph(m, segs);
+                    pos = paragraph.flush();
                 fixPositions(lastElemMapIdx);
                 pushMap(ri);
             }
             if (name != QLatin1String("\r")) {
-                segs.append({name, style});
+                paragraph.append(name, style);
                 pos += name.size();
             } else {
-                pos = flushParagraph(m, segs);
+                pos = paragraph.flush();
             }
             lastElemMapIdx = m.anchors.size();
             if (startsFragment)
@@ -344,7 +356,7 @@ TextModel run(const KeyRecords &document, const RecalcOptions &opt)
         }
         ++klavIdx;
     }
-    flushParagraph(m, segs);
+    paragraph.flush();
     m.anchors.squeeze();
     return m;
 }
